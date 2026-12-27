@@ -175,5 +175,64 @@ wheels = [{{ {valid_wheel} }}]
             self.parse_mutated(dup_dep)
 
 
+    def test_uv_virtual_root_requires_dist_matches_dependencies(self):
+        valid_wheel = (
+            'url = "https://files.pythonhosted.org/packages/ab/cd/demo_pkg-1.0-py3-none-any.whl", '
+            'hash = "sha256:' + "b" * 64 + '", size = 100'
+        )
+        base_lock = f"""
+version = 1
+revision = 2
+requires-python = ">=3.11"
+
+[[package]]
+name = "root-app"
+version = "0.1.0"
+source = {{ virtual = "." }}
+dependencies = [{{ name = "Foo_Bar" }}]
+__META__
+
+[[package]]
+name = "foo-bar"
+version = "1.0.0"
+source = {{ registry = "https://pypi.org/simple" }}
+wheels = [{{ {valid_wheel} }}]
+"""
+        # Matching normalized name passes
+        matching = base_lock.replace(
+            "__META__",
+            'metadata = { requires-dist = [{ name = "foo.bar", specifier = ">=1.0" }] }',
+        )
+        self.assertEqual(self.parse_mutated(matching).pins, {"foo-bar": "1.0.0"})
+
+        # Absent metadata still passes
+        no_meta = base_lock.replace("__META__", "")
+        self.assertEqual(self.parse_mutated(no_meta).pins, {"foo-bar": "1.0.0"})
+
+        # Extra / mismatched requirement in root metadata is rejected
+        extra_req = base_lock.replace(
+            "__META__",
+            'metadata = { requires-dist = [{ name = "foo-bar" }, { name = "other-pkg" }] }',
+        )
+        with self.assertRaisesRegex(ValueError, "requires-dist"):
+            self.parse_mutated(extra_req)
+
+        # Missing dependency in root metadata.requires-dist is rejected
+        empty_req = base_lock.replace(
+            "__META__",
+            "metadata = { requires-dist = [] }",
+        )
+        with self.assertRaisesRegex(ValueError, "requires-dist"):
+            self.parse_mutated(empty_req)
+
+        # Duplicate normalized names in requires-dist are rejected
+        dup_req = base_lock.replace(
+            "__META__",
+            'metadata = { requires-dist = [{ name = "Foo_Bar" }, { name = "foo-bar" }] }',
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.parse_mutated(dup_req)
+
+
 if __name__ == "__main__":
     unittest.main()
