@@ -2,6 +2,7 @@ import argparse
 from dataclasses import asdict
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 from collections import Counter
@@ -70,8 +71,8 @@ def main(argv=None):
             parser.error("--wheelhouse must be a directory")
         if not args.project.is_dir() or args.project.resolve() == Path(args.project.anchor or "/"):
             parser.error("--project must be a dedicated project directory")
-        if args.budget < 2 or args.timeout <= 0:
-            parser.error("budget must be >= 2 and timeout > 0")
+        if args.budget < 2 or not math.isfinite(args.timeout) or args.timeout <= 0:
+            parser.error("budget must be >= 2 and timeout must be a positive finite number")
         if args.write_candidate is not None:
             target = args.write_candidate
             if target.exists() or target.is_symlink():
