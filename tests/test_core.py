@@ -22,6 +22,21 @@ class Core(unittest.TestCase):
             for invalid in ("foo>=1", "foo==1;sys_platform=='linux'", "-r other.txt", "foo @ file:///tmp/a"):
                 p.write_text(invalid)
                 with self.assertRaises(ValueError): read_pins(p)
+
+    def test_pins_with_utf8_bom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "pins"
+
+            p.write_text("\ufeff# comment\nFoo_bar==1.2\n", encoding="utf-8")
+            self.assertEqual(read_pins(p), {"foo-bar": "1.2"})
+
+            p.write_text("\ufefffoo==1\nFoo==2\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                read_pins(p)
+
+            p.write_text("\ufeffnot a pin\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                read_pins(p)
     def setUp(self):
         self.changes = tuple(Change(str(i),"1","2") for i in range(8))
     def test_interaction(self):
