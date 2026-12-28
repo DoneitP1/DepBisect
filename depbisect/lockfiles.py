@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
 import re
+import stat
 import sys
 from urllib.parse import urlsplit
 
@@ -112,6 +113,8 @@ def _snapshot_format(path: Path, input_format: str):
 def read_snapshot_with_hash(path: Path, *, input_format: str = "auto") -> tuple[Snapshot, str]:
     """Parse and hash the same bytes, even if the file changes during a probe."""
     chosen = _snapshot_format(path, input_format)
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError(f"{path}: snapshot input must be a regular file")
     return _decode_snapshot(path.read_bytes(), path, chosen)
 
 
