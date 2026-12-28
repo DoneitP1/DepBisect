@@ -2,7 +2,9 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -96,6 +98,27 @@ class TimeBudgetTests(unittest.TestCase):
         self.assertEqual(len(calls), 8)
         self.assertEqual(deadline.remaining(), 12)
 
+    def test_default_python_setup_obeys_per_phase_timeout(self):
+        for budget, expected_timeout, reason, reason_code in (
+            (None, 3, "environment setup timed out", "timeout"),
+            (10, 3, "environment setup timed out", "timeout"),
+            (1, 1, "search time budget exhausted", "time_budget_exhausted"),
+        ):
+            with self.subTest(budget=budget), tempfile.TemporaryDirectory() as directory:
+                deadline = SearchDeadline(budget, clock=Clock()) if budget is not None else None
+                runner = Runner({}, Path(directory), None, ["python"], 3, deadline=deadline)
+                with patch("venv.EnvBuilder.create"), patch(
+                    "depbisect.runner.subprocess.run",
+                    side_effect=subprocess.TimeoutExpired([], expected_timeout),
+                ) as run:
+                    result = runner(())
+                run.assert_called_once()
+                flag = "--copies" if os.name == "nt" else "--symlinks"
+                self.assertEqual(run.call_args.args[0][:-1], [sys.executable, "-I", "-m", "venv", flag])
+                self.assertEqual(run.call_args.kwargs["timeout"], expected_timeout)
+                self.assertEqual(result, (Outcome.UNKNOWN, reason))
+                self.assertEqual((result.phase, result.reason_code), ("setup", reason_code))
+
     def test_runner_caps_timeout_and_stops_before_next_phase(self):
         clock = Clock()
         deadline = SearchDeadline(10, clock=clock)
@@ -113,7 +136,7 @@ class TimeBudgetTests(unittest.TestCase):
 
             with patch("depbisect.runner.subprocess.run", side_effect=run):
                 result = runner(())
-            self.assertEqual(timeouts, [10, 6])
+            self.assertEqual(timeouts, [8, 6])
             self.assertEqual(result[0], Outcome.UNKNOWN)
             self.assertEqual(result.reason_code, "time_budget_exhausted")
             self.assertEqual(result.phase, "install")

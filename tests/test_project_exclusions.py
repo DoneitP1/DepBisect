@@ -91,12 +91,12 @@ class ProjectExclusions(unittest.TestCase):
             for invalid in ("../wheels", "missing", "config.txt"):
                 output = io.StringIO()
                 with self.subTest(mode=mode, invalid=invalid), \
-                        patch("depbisect.runner.venv.EnvBuilder.create") as create, \
+                        patch("depbisect.runner.subprocess.run") as run, \
                         contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as err:
                     main(self.args(mode, "--exclude-dir", invalid, "--json-errors"))
                 self.assertEqual(err.exception.code, 2)
                 self.assertEqual(json.loads(output.getvalue())["error"]["category"], "path")
-                create.assert_not_called()
+                run.assert_not_called()
 
     def test_real_probe_and_bisect_respect_multiple_exclusions_and_subdir(self):
         (self.project / "pkg/check.py").write_text(

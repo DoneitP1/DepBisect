@@ -38,8 +38,8 @@ class ExitPolicyTests(unittest.TestCase):
             ):
                 results = [c if isinstance(c, Exception) else subprocess.CompletedProcess([], c)
                            for c in codes]
-                with self.subTest(codes=codes), patch("depbisect.runner.venv.EnvBuilder.create"), \
-                     patch("depbisect.runner.subprocess.run", side_effect=results):
+                with self.subTest(codes=codes), \
+                     patch("depbisect.runner.subprocess.run", side_effect=[subprocess.CompletedProcess([], 0), *results]):
                     result = runner(())
                     self.assertEqual(result[0], outcome)
                     self.assertEqual(result.phase, phase)
