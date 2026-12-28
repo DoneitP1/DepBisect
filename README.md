@@ -115,6 +115,45 @@ setup, installation, dependency checks and the test command. In `--json`,
 The total includes individual PASS, FAIL and UNKNOWN probes (not candidate-group outcomes). Cache hits and candidates
 skipped for lack of budget add no trials or time.
 
+### Consume a versioned JSON report
+
+Use `--json --report-version 1` on `diff`, `probe` or `bisect` to select a stable
+report contract for a script or CI job. For example, comparing a snapshot
+with itself produces an empty change list.
+
+```sh
+python -m depbisect diff demo/good.txt demo/good.txt --json --report-version 1
+```
+
+```json
+{
+  "report_version": 1,
+  "mode": "diff",
+  "payload": []
+}
+```
+
+Check the integer `report_version` and the `mode` before reading `payload`.
+The version is independent of the DepBisect release. Version 1 wraps the
+same value you get with `--json` alone.
+
+| Mode | Payload | Example reports |
+| --- | --- | --- |
+| `diff` | Array of changes, including roles with `--detailed` | [Changes](tests/fixtures/reports/diff.json) |
+| `probe` | Single outcome with reason, timings, inputs and runtime | [UNKNOWN](tests/fixtures/reports/probe-unknown.json) |
+| `bisect` | Search result with trials, changes, minimality and summary | [FOUND](tests/fixtures/reports/bisect-found.json), [PARTIAL](tests/fixtures/reports/bisect-partial.json) |
+
+Within a version, readers should ignore extra fields. Removing or renaming
+a field, changing its type or meaning, or changing the set of status values
+requires a new version. Reject unsupported versions instead of guessing
+the payload shape. Free-text reasons, timings and JSON key order may vary.
+The fixtures use `<variable>` for environment-specific runtime values.
+
+Plain text and unversioned JSON remain the defaults for their respective
+formats. Progress and errors stay on stderr. Exit codes are unchanged, so
+a nonzero exit can still produce a report. Unsupported versions and use
+without `--json` exit with code 2 before any probe runs.
+
 ### Check repeated trials for flaky tests
 
 Use `bisect --repeats N` (default 1) to run each unique candidate in N

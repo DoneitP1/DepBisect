@@ -1,0 +1,16 @@
+{
+  "report_version": 1,
+  "mode": "diff",
+  "payload": [
+    {
+      "name": "a",
+      "before": "1",
+      "after": "2"
+    },
+    {
+      "name": "b",
+      "before": "1",
+      "after": "2"
+    }
+  ]
+}
