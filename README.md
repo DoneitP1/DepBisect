@@ -114,6 +114,21 @@ An external wheelhouse or one equal to the project root leaves the normal
 copy rules unchanged. Use a separate subdirectory to avoid copying wheels
 stored at the project root.
 
+Before an offline bisect, check that the wheelhouse has a file for every pin of
+both snapshots:
+
+```bash
+python -m depbisect wheels good.txt bad.txt --wheelhouse ./trusted-wheels
+```
+
+`wheels` lists each missing name and version and the snapshots that need it.
+It exits 0 if nothing is missing, 1 if a wheel is missing, or 2 for invalid
+input. Names and versions are normalized first, so `Foo_Bar-1.0.0` matches
+`foo-bar==1.0`. Invalid wheel file names are listed and not counted. `--json`
+prints the same result as a report. The command only reads file names: it does
+not open, install or download anything, and a matching name does not show that
+the wheel fits this Python or platform, or that it is intact.
+
 Include pytest itself in your snapshots if needed. The tested command receives
 exit code semantics: **0 pass, 1 regression, anything else unknown**. Adapt
 test commands to that convention. Avoid commands that return 1 for setup

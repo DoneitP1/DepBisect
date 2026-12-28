@@ -19,6 +19,7 @@ from .lockfiles import (
 )
 from .runner import ProbeResult, Runner, inspect_python
 from .summary import summarize
+from .wheels import missing_wheels, read_wheelhouse
 
 # Categories in --json-errors output. They are part of the interface, so don't rename them.
 _USAGE = "usage"
@@ -219,6 +220,35 @@ def _write_pins(target, pins):
     return hashlib.sha256(data).hexdigest()
 
 
+_WHEELS_NOTE = (
+    "Only file names were compared. Wheel compatibility and integrity were not verified."
+)
+
+
+def _check_wheels(parser, args, good, bad):
+    if not args.wheelhouse.is_dir():
+        parser.error("--wheelhouse must be a directory", _PATH)
+    available, invalid = read_wheelhouse(args.wheelhouse)
+    missing = missing_wheels(good, bad, available)
+    if args.json:
+        print(json.dumps({
+            "status": "MISSING" if missing else "PRESENT",
+            "checked": len(set(good.items()) | set(bad.items())),
+            "missing": [asdict(wheel) for wheel in missing],
+            "invalid_filenames": invalid,
+            "note": _WHEELS_NOTE,
+        }, indent=2))
+    else:
+        for wheel in missing:
+            print(f"Missing: {wheel.name}=={wheel.version} ({', '.join(wheel.snapshots)})")
+        for name in invalid:
+            print(f"Ignored, not a valid wheel file name: {name}")
+        if not missing:
+            print("Every pin has a matching wheel file name")
+        print(_WHEELS_NOTE)
+    return 1 if missing else 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -253,7 +283,7 @@ def _run(argv):
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("summarize", help="format a saved bisect report as Markdown")
     p.add_argument("report", type=Path, help="JSON file from bisect --json")
-    for name in ("diff", "bisect"):
+    for name in ("diff", "wheels", "bisect"):
         p = sub.add_parser(name)
         p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot")
         p.add_argument("bad", type=Path, help="known-bad flat pins or .lock (uv) snapshot")
@@ -270,6 +300,9 @@ def _run(argv):
                            help="show dependency roles on each side (unknown for flat pins)")
             p.add_argument("--fail-on-changes", action="store_true",
                            help="exit 1 if differences are found (0 identical, 2 invalid input)")
+        if name == "wheels":
+            p.add_argument("--wheelhouse", type=Path, required=True,
+                           help="local directory to list; no wheel is opened or installed")
         if name == "bisect":
             p.add_argument("--project", type=Path, required=True)
             p.add_argument("--project-subdir", metavar="DIR",
@@ -368,6 +401,10 @@ def _run(argv):
                 print(f"Snapshots: {good_snapshot.format} ({len(good)} packages) -> {bad_snapshot.format} ({len(bad)} packages)")
                 print("\n".join(map(str, changes)) or "No dependency changes")
             return 1 if args.fail_on_changes and changes else 0
+        if args.mode == "wheels":
+            if extra:
+                parser.error("unexpected test arguments")
+            return _check_wheels(parser, args, good, bad)
         _validate_execution_args(parser, args)
         scope = None
         if args.include:
