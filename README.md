@@ -466,6 +466,25 @@ run trust-bound workloads.
 python -m unittest discover -s tests -v
 ```
 
+On Windows and macOS, CI runs a smaller CLI smoke test with Python 3.12.
+It checks a copied project whose path contains spaces and starts a fresh
+environment with both the default and a selected interpreter. Windows
+uses `Scripts/python.exe` and copies the interpreter. macOS uses `bin/python`
+and symlinks so a relocatable Python can still find its standard library.
+
+To repeat the checks locally, use a Python with `venv` and `ensurepip`.
+Set `DEPBISECT_RUN_DEMO=1` in your environment for the second command
+(`$env:DEPBISECT_RUN_DEMO = "1"` in PowerShell).
+
+```bash
+python -m unittest -v tests.test_project_subdir tests.test_interpreter tests.test_runner
+DEPBISECT_RUN_DEMO=1 python -m unittest -v tests.test_repeat_demo
+```
+
+The demo builds wheels in a temporary directory and installs from them
+without an index. It checks that the bisect finds the alpha/beta pair,
+verifies minimality and reports no unknown outcomes.
+
 Next steps include environment-aware lock resolution, stronger artifact hash
 verification, repeat/flakiness detection, resumable caches and container execution.
 
