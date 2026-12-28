@@ -1,5 +1,10 @@
 # Release notes
 
+## Unreleased
+
+- Accept one snapshot from standard input via `-`, requiring an explicit
+  `--input-format` and hashing the consumed bytes (#59).
+
 ## 0.5.0
 
 - Add opt-in `bisect --repeats N` for candidate stability checks (#2).

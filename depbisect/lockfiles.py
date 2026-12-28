@@ -75,19 +75,24 @@ def read_snapshot_with_hash(path: Path, *, input_format: str = "auto") -> tuple[
     """Parse and hash the same bytes, even if the file changes during a probe."""
     if input_format not in INPUT_FORMATS:
         raise ValueError("input format must be auto, flat or uv")
+    from_stdin = str(path) == "-"
+    if from_stdin and input_format == "auto":
+        # "-" has no suffix to infer a format from.
+        raise ValueError("stdin snapshot requires an explicit --input-format flat or uv")
     is_uv = input_format == "uv" or (input_format == "auto" and path.suffix.lower() == ".lock")
     if is_uv and tomllib is None:
         raise ValueError("uv.lock parsing requires Python 3.11+; flat pins work on 3.10")
-    data = path.read_bytes()
+    data = sys.stdin.buffer.read() if from_stdin else path.read_bytes()
+    label = "stdin" if from_stdin else path.name
     digest = hashlib.sha256(data).hexdigest()
     if not is_uv:
-        return Snapshot(read_pins(path, data=data), "flat"), digest
+        return Snapshot(read_pins(Path(label), data=data), "flat"), digest
     try:
         value = tomllib.loads(data.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         # Avoid leaking arbitrary potentially private TOML content in diagnostics.
-        raise ValueError(f"{path.name}: invalid uv TOML") from exc
-    return _parse_uv(value, path.name), digest
+        raise ValueError(f"{label}: invalid uv TOML") from exc
+    return _parse_uv(value, label), digest
 
 
 def _parse_uv(data: dict, filename: str) -> Snapshot:

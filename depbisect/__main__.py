@@ -114,8 +114,8 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="mode", required=True)
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
-        p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot")
-        p.add_argument("bad", type=Path, help="known-bad flat pins or .lock (uv) snapshot")
+        p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot, or - for stdin")
+        p.add_argument("bad", type=Path, help="known-bad flat pins or .lock (uv) snapshot, or - for stdin")
         p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                        help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
@@ -137,7 +137,7 @@ def main(argv=None):
             p.add_argument("--test", nargs="+", required=True,
                            help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
     p = sub.add_parser("probe")
-    p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to probe once")
+    p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to probe once, or - for stdin")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
@@ -158,6 +158,8 @@ def main(argv=None):
     try:
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
+        if str(args.good) == "-" and str(args.bad) == "-":
+            parser.error("only one snapshot may be read from stdin")
         good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
         bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
         validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")

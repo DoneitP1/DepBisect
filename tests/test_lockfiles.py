@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from depbisect.core import Outcome
@@ -115,6 +116,49 @@ class SnapshotFormats(unittest.TestCase):
                 [{"name": "idna", "before": "3.10", "after": "3.11"}],
             )
 
+
+
+class StdinSnapshot(unittest.TestCase):
+    def stdin(self, data):
+        return patch.object(lockfiles.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(data)))
+
+    def test_flat_stdin_hashes_consumed_bytes(self):
+        data = b"\xef\xbb\xbfidna==3.10\r\n"
+        with self.stdin(data):
+            snapshot, digest = read_snapshot_with_hash(Path("-"), input_format="flat")
+        self.assertEqual(snapshot, Snapshot({"idna": "3.10"}, "flat"))
+        self.assertEqual(digest, hashlib.sha256(data).hexdigest())
+
+    @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
+    def test_uv_stdin(self):
+        data = GOOD.read_bytes()
+        with self.stdin(data):
+            snapshot, digest = read_snapshot_with_hash(Path("-"), input_format="uv")
+        self.assertEqual(snapshot, read_snapshot(GOOD))
+        self.assertEqual(digest, hashlib.sha256(data).hexdigest())
+
+    def test_stdin_requires_explicit_format_and_rejects_invalid(self):
+        with self.stdin(b"idna==3.10\n"), self.assertRaisesRegex(ValueError, "explicit --input-format"):
+            read_snapshot(Path("-"))
+        with self.stdin(b"not a pin\n"), self.assertRaisesRegex(ValueError, "stdin:1"):
+            read_snapshot(Path("-"), input_format="flat")
+        with self.stdin(b"not toml = ["), self.assertRaisesRegex(ValueError, "stdin: invalid uv TOML"):
+            read_snapshot(Path("-"), input_format="uv")
+
+    def test_cli_diff_one_stdin_and_rejects_two(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bad = Path(directory) / "bad.txt"
+            bad.write_text("idna==3.11\n", encoding="utf-8")
+            output = io.StringIO()
+            with self.stdin(b"idna==3.10\n"), contextlib.redirect_stdout(output):
+                code = main(["diff", "-", str(bad), "--input-format", "flat", "--json"])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(output.getvalue()),
+                             [{"name": "idna", "before": "3.10", "after": "3.11"}])
+            with self.stdin(b"idna==3.10\n"), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    main(["diff", "-", "-", "--input-format", "flat"])
+            self.assertEqual(caught.exception.code, 2)
 
 class MissingToml(unittest.TestCase):
     def test_python_310_flat_still_supported(self):

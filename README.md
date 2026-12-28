@@ -200,6 +200,11 @@ python -m depbisect diff good-uv.txt bad-uv.txt --input-format uv
 ```
 
 An explicit choice applies to both snapshots, regardless of their suffixes.
+One snapshot may instead be read from standard input by passing `-` in place
+of its path (for `diff`, `bisect` or `probe`); because `-` has no suffix to
+infer a format from, `--input-format flat` or `--input-format uv` is then
+required, and passing `-` for both snapshots is rejected. The reported
+SHA-256 covers the exact bytes consumed from stdin.
 Invalid input is an error, not a fallback to the other parser. Use `auto` for
 mixed-format comparisons; the restriction on mixed-format bisect still applies.
 
