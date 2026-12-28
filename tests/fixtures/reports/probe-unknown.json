@@ -1,0 +1,27 @@
+{
+  "report_version": 1,
+  "mode": "probe",
+  "payload": {
+    "status": "UNKNOWN",
+    "reason": "missing wheel",
+    "probes": 1,
+    "duration_seconds": 0.25,
+    "inputs": {
+      "snapshot_sha256": "45e53d69834782f3daaa07e1415d195820e7dd747f59afd7a772ee11a255f925",
+      "snapshot": {
+        "format": "flat",
+        "packages": 2,
+        "root_project": null,
+        "requires_python": null
+      }
+    },
+    "runtime": {
+      "depbisect_version": "<variable>",
+      "python_version": "<variable>",
+      "python_implementation": "<variable>",
+      "os": "<variable>",
+      "architecture": "<variable>",
+      "index_mode": "offline"
+    }
+  }
+}

@@ -1,0 +1,108 @@
+{
+  "report_version": 1,
+  "mode": "bisect",
+  "payload": {
+    "status": "FOUND",
+    "changes": [
+      {
+        "name": "a",
+        "before": "1",
+        "after": "2"
+      },
+      {
+        "name": "b",
+        "before": "1",
+        "after": "2"
+      }
+    ],
+    "trials": [
+      {
+        "changes": [],
+        "outcome": "PASS",
+        "reason": "ok",
+        "duration_seconds": 0.25
+      },
+      {
+        "changes": [
+          {
+            "name": "a",
+            "before": "1",
+            "after": "2"
+          },
+          {
+            "name": "b",
+            "before": "1",
+            "after": "2"
+          }
+        ],
+        "outcome": "FAIL",
+        "reason": "regression",
+        "duration_seconds": 0.25
+      },
+      {
+        "changes": [
+          {
+            "name": "b",
+            "before": "1",
+            "after": "2"
+          }
+        ],
+        "outcome": "PASS",
+        "reason": "ok",
+        "duration_seconds": 0.25
+      },
+      {
+        "changes": [
+          {
+            "name": "a",
+            "before": "1",
+            "after": "2"
+          }
+        ],
+        "outcome": "PASS",
+        "reason": "ok",
+        "duration_seconds": 0.25
+      }
+    ],
+    "one_minimal": true,
+    "unknown_removals": [],
+    "budget_skipped_removals": [],
+    "runtime": {
+      "depbisect_version": "<variable>",
+      "python_version": "<variable>",
+      "python_implementation": "<variable>",
+      "os": "<variable>",
+      "architecture": "<variable>",
+      "index_mode": "offline"
+    },
+    "inputs": {
+      "good_sha256": "45e53d69834782f3daaa07e1415d195820e7dd747f59afd7a772ee11a255f925",
+      "bad_sha256": "dd59e842f358e4a6eb5d84964830c6d16464cd623e86ced829863df78f27b54c",
+      "good_snapshot": {
+        "format": "flat",
+        "packages": 2,
+        "root_project": null,
+        "requires_python": null
+      },
+      "bad_snapshot": {
+        "format": "flat",
+        "packages": 2,
+        "root_project": null,
+        "requires_python": null
+      }
+    },
+    "summary": {
+      "candidate_changes": 2,
+      "budget": 64,
+      "probes": 4,
+      "total_probe_seconds": 1.0,
+      "outcomes": {
+        "PASS": 3,
+        "FAIL": 1,
+        "UNKNOWN": 0
+      },
+      "unknown_reasons": {}
+    },
+    "next_step": "Confirm the candidate change set in the original project, then pin or report the affected versions."
+  }
+}

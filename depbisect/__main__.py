@@ -79,6 +79,18 @@ _UV_PROJECTION_NOTE = (
 )
 
 
+def _add_report_options(parser):
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--report-version", type=int, choices=(1,),
+                        help="wrap --json output in a versioned report (default: unversioned)")
+
+
+def _print_json(args, payload):
+    if args.report_version is not None:
+        payload = {"report_version": args.report_version, "mode": args.mode, "payload": payload}
+    print(json.dumps(payload, indent=2))
+
+
 def _probe_one(parser, args, extra):
     snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
     validate_snapshot(snapshot)
@@ -99,7 +111,7 @@ def _probe_one(parser, args, extra):
         report["reproducibility_note"] = _UV_PROJECTION_NOTE
     if args.json:
         report["runtime"] = _runtime(args)
-        print(json.dumps(report, indent=2))
+        _print_json(args, report)
     else:
         print(f"Status: {outcome.value} | probes: 1 | probe time: {duration:.2f}s")
         print(f"Reason: {reason}")
@@ -118,7 +130,7 @@ def main(argv=None):
         p.add_argument("bad", type=Path, help="known-bad flat pins or .lock (uv) snapshot")
         p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                        help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
-        p.add_argument("--json", action="store_true")
+        _add_report_options(p)
         if name == "diff":
             p.add_argument("--detailed", action="store_true",
                            help="show dependency roles on each side (unknown for flat pins)")
@@ -140,7 +152,7 @@ def main(argv=None):
     p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to probe once")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
-    p.add_argument("--json", action="store_true")
+    _add_report_options(p)
     p.add_argument("--project", type=Path, required=True)
     p.add_argument("--wheelhouse", type=Path)
     p.add_argument("--allow-index", action="store_true")
@@ -155,6 +167,8 @@ def main(argv=None):
         extra = argv[split+1:]
         argv = argv[:split]
     args = parser.parse_args(argv)
+    if args.report_version is not None and not args.json:
+        parser.error("--report-version requires --json")
     try:
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
@@ -170,7 +184,7 @@ def main(argv=None):
             if extra:
                 parser.error("unexpected test arguments")
             if args.json:
-                print(json.dumps([asdict(c) for c in changes], indent=2))
+                _print_json(args, [asdict(c) for c in changes])
             else:
                 print(f"Snapshots: {good_snapshot.format} ({len(good)} packages) -> {bad_snapshot.format} ({len(bad)} packages)")
                 print("\n".join(map(str, changes)) or "No dependency changes")
@@ -251,7 +265,7 @@ def main(argv=None):
                     "reason": "no observed failing candidate available",
                 }
         if args.json:
-            print(json.dumps(report, indent=2))
+            _print_json(args, report)
         else:
             print(f"Status: {result.status} | probes: {len(result.trials)} | verified 1-minimal: {result.one_minimal}"
                   f" | probe time: {report['summary']['total_probe_seconds']:.2f}s")

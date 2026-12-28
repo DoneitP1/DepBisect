@@ -65,7 +65,10 @@ class DetailedDiff(unittest.TestCase):
             {"name": "old", "before": "1", "after": None},
         ]
         self.assertEqual(self.compare(good, bad, "--json"), json.dumps(changes, indent=2) + "\n")
-        self.assertEqual(json.loads(self.compare(good, bad, "--detailed", "--json")), [
+        detailed = json.loads(self.compare(good, bad, "--detailed", "--json"))
+        versioned = self.compare(good, bad, "--detailed", "--json", "--report-version", "1")
+        self.assertEqual(json.loads(versioned), {"report_version": 1, "mode": "diff", "payload": detailed})
+        self.assertEqual(detailed, [
             dict(changes[0], before_role="transitive", after_role="transitive"),
             {"name": "lib-x", "before": "2", "after": "2",
              "before_role": "transitive", "after_role": "direct"},
