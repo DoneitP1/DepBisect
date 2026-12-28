@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import platform
+import re
 from pathlib import Path
 import sys
 from time import monotonic
@@ -17,7 +18,7 @@ from .lockfiles import (
     validate_pair,
     validate_snapshot,
 )
-from .runner import ProbeResult, Runner, inspect_python
+from .runner import FAIL_CODES, PASS_CODES, ProbeResult, Runner, inspect_python
 from .summary import summarize
 
 # Categories in --json-errors output. They are part of the interface, so don't rename them.
@@ -44,6 +45,20 @@ def _package_name(value):
     if not DIST_NAME.fullmatch(value):
         raise argparse.ArgumentTypeError("expected a package name")
     return canonical(value)
+
+
+def _exit_codes(text):
+    codes = text.split(",")
+    if not all(re.fullmatch(r"[0-9]{1,3}", code) and int(code) <= 255 for code in codes):
+        raise argparse.ArgumentTypeError("expected comma-separated exit codes from 0 to 255, such as 0,5")
+    return frozenset(map(int, codes))
+
+
+def _custom_codes(args):
+    """Return the exit code sets, or nothing for the default 0=pass, 1=fail."""
+    if (args.pass_codes, args.fail_codes) == (PASS_CODES, FAIL_CODES):
+        return {}
+    return {"pass_codes": args.pass_codes, "fail_codes": args.fail_codes}
 
 
 def _next_step(result, *, scoped=False, time_exhausted=False):
@@ -109,6 +124,9 @@ def _validate_execution_args(parser, args):
         parser.error("budget must be >= 2 and timeout must be a finite number > 0")
     elif invalid_timeout:
         parser.error("timeout must be a finite number > 0")
+    shared = args.pass_codes & args.fail_codes
+    if shared:
+        parser.error(f"--pass-codes and --fail-codes must not share a code: {', '.join(map(str, sorted(shared)))}")
     if args.mode == "bisect" and args.repeats < 1:
         parser.error("repeats must be a positive integer")
     if args.mode == "bisect" and args.time_budget is not None and (
@@ -118,7 +136,7 @@ def _validate_execution_args(parser, args):
 
 
 def _prepare_runner(parser, args, extra, snapshot, bad=None):
-    options = {"project_subdir": args.project_subdir}
+    options = {"project_subdir": args.project_subdir, **_custom_codes(args)}
     info = selected = None
     if args.python is not None:
         options["python"] = args.python.absolute()
@@ -148,6 +166,7 @@ def _runtime(args, selected):
             "architecture": platform.machine(),
         }),
         "index_mode": "allow-index" if args.allow_index else "offline",
+        **{name: sorted(codes) for name, codes in _custom_codes(args).items()},
     }
 
 
@@ -292,8 +311,12 @@ def _run(argv):
                            help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
             p.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
             p.add_argument("--timeout", type=float, default=120)
+            p.add_argument("--pass-codes", type=_exit_codes, default=PASS_CODES, metavar="CODES",
+                           help="comma-separated test exit codes that mean PASS (default: 0)")
+            p.add_argument("--fail-codes", type=_exit_codes, default=FAIL_CODES, metavar="CODES",
+                           help="comma-separated test exit codes that mean FAIL (default: 1)")
             p.add_argument("--test", nargs="+", required=True,
-                           help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
+                           help="test executable and arguments; 0=pass, 1=fail, other=unknown unless mapped; use -- before dash-prefixed test args")
     p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
     p.add_argument("snapshot", type=Path, help="uv lock to read, regardless of filename")
     p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
@@ -315,8 +338,12 @@ def _run(argv):
     p.add_argument("--allow-index", action="store_true")
     p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
     p.add_argument("--timeout", type=float, default=120)
+    p.add_argument("--pass-codes", type=_exit_codes, default=PASS_CODES, metavar="CODES",
+                   help="comma-separated test exit codes that mean PASS (default: 0)")
+    p.add_argument("--fail-codes", type=_exit_codes, default=FAIL_CODES, metavar="CODES",
+                   help="comma-separated test exit codes that mean FAIL (default: 1)")
     p.add_argument("--test", nargs="+", required=True,
-                   help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
+                   help="test executable and arguments; 0=pass, 1=fail, other=unknown unless mapped; use -- before dash-prefixed test args")
     extra = []
     if "--" in argv:
         split = argv.index("--")

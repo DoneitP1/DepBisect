@@ -119,6 +119,20 @@ exit code semantics: **0 pass, 1 regression, anything else unknown**. Adapt
 test commands to that convention. Avoid commands that return 1 for setup
 errors unrelated to the regression.
 
+If a test wrapper uses other codes, map them with `--pass-codes` and
+`--fail-codes` on `bisect` or `probe`. Each takes comma-separated codes from
+0 to 255 and replaces its default (0 for pass, 1 for fail):
+
+```bash
+python -m depbisect probe good.txt --project ./my-test-project --wheelhouse ./trusted-wheels --execute --pass-codes 0,5 --fail-codes 2 --test ./run-tests.sh
+```
+
+Any other test exit stays UNKNOWN, and a code cannot be in both sets. The
+mapping covers the test command only: setup, installation and dependency check
+failures, timeouts and tests killed by a signal are always UNKNOWN. A custom
+mapping is recorded in the `--json` report as `runtime.pass_codes` and
+`runtime.fail_codes`. The exit codes of DepBisect itself do not change.
+
 You can opt into network-backed package installation with `--allow-index`;
 default installation is offline and only prebuilt wheels are accepted.
 `--json` emits trials, result, source snapshot SHA-256 hashes, package counts,

@@ -25,6 +25,12 @@ def copy_project(source, destination, *, wheelhouse=None):
         return ignored
     shutil.copytree(source, destination, ignore=ignore)
 
+PASS_CODES = frozenset({0})
+FAIL_CODES = frozenset({1})
+
+def _codes(codes):
+    return ", ".join(map(str, sorted(codes)))
+
 
 _PYTHON_INFO = """\
 import json, platform, sys, venv
@@ -115,7 +121,8 @@ class _PhaseTimer:
 
 class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
-                 *, project_subdir=None, python=None, deadline=None):
+                 *, project_subdir=None, python=None, deadline=None,
+                 pass_codes=PASS_CODES, fail_codes=FAIL_CODES):
         self.python = python
         self.good = good
         self.project = project.resolve()
@@ -125,6 +132,9 @@ class Runner:
         self.allow_index = allow_index
         self.project_subdir = project_subdir
         self.deadline = deadline
+        # Only the test command uses these codes, never setup, install or pip check.
+        self.pass_codes = frozenset(pass_codes)
+        self.fail_codes = frozenset(fail_codes)
         self._test_cwd(self.project)
 
     def _test_cwd(self, project):
@@ -231,12 +241,13 @@ class Runner:
                     command[0] = str(test_cwd / command[0])
                 phase = timer.start("test")
                 code = run(command, cwd=test_cwd)
-                if code == 0:
-                    return ProbeResult(Outcome.PASS, "test exit 0", phase, "test_passed")
-                if code == 1:
-                    return ProbeResult(Outcome.FAIL, "test exit 1", phase, "test_failed")
-                return ProbeResult(Outcome.UNKNOWN, f"test exit {code} (expected 0 or 1)",
-                                   phase, "unexpected_exit")
+                if code in self.pass_codes:
+                    return ProbeResult(Outcome.PASS, f"test exit {code}", phase, "test_passed")
+                if code in self.fail_codes:
+                    return ProbeResult(Outcome.FAIL, f"test exit {code}", phase, "test_failed")
+                return ProbeResult(Outcome.UNKNOWN,
+                                   f"test exit {code} (expected {_codes(self.pass_codes)}"
+                                   f" or {_codes(self.fail_codes)})", phase, "unexpected_exit")
         except _SearchTimeExpired:
             return ProbeResult(Outcome.UNKNOWN, "search time budget exhausted", phase,
                                "time_budget_exhausted")
