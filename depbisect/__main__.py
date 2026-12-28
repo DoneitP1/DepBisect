@@ -17,7 +17,7 @@ from .lockfiles import (
     validate_pair,
     validate_snapshot,
 )
-from .runner import ProbeResult, Runner, inspect_python
+from .runner import ProbeResult, Runner, inspect_python, resolve_excluded
 from .summary import summarize
 
 # Categories in --json-errors output. They are part of the interface, so don't rename them.
@@ -104,6 +104,11 @@ def _validate_execution_args(parser, args):
         parser.error("--wheelhouse must be a directory", _PATH)
     if not args.project.is_dir() or args.project.resolve() == Path(args.project.anchor or "/"):
         parser.error("--project must be a dedicated project directory", _PATH)
+    for directory in args.exclude_dir or ():
+        try:
+            resolve_excluded(args.project, directory)
+        except ValueError as exc:
+            parser.error(f"--exclude-dir: {exc}", _PATH)
     invalid_timeout = not math.isfinite(args.timeout) or args.timeout <= 0
     if args.mode == "bisect" and (args.budget < 2 or invalid_timeout):
         parser.error("budget must be >= 2 and timeout must be a finite number > 0")
@@ -119,6 +124,8 @@ def _validate_execution_args(parser, args):
 
 def _prepare_runner(parser, args, extra, snapshot, bad=None):
     options = {"project_subdir": args.project_subdir}
+    if args.exclude_dir:
+        options["exclude_dirs"] = args.exclude_dir
     info = selected = None
     if args.python is not None:
         options["python"] = args.python.absolute()
@@ -272,6 +279,8 @@ def _run(argv):
                            help="exit 1 if differences are found (0 identical, 2 invalid input)")
         if name == "bisect":
             p.add_argument("--project", type=Path, required=True)
+            p.add_argument("--exclude-dir", type=Path, action="append", metavar="DIR",
+                           help="leave this project directory out of every temporary copy (relative to --project; repeatable)")
             p.add_argument("--project-subdir", metavar="DIR",
                            help="run the test in this relative directory of the copied project")
             p.add_argument("--python", type=Path, metavar="PATH",
@@ -307,6 +316,8 @@ def _run(argv):
     p.add_argument("--json", action="store_true")
     _add_json_errors(p)
     p.add_argument("--project", type=Path, required=True)
+    p.add_argument("--exclude-dir", type=Path, action="append", metavar="DIR",
+                   help="leave this project directory out of every temporary copy (relative to --project; repeatable)")
     p.add_argument("--project-subdir", metavar="DIR",
                    help="run the test in this relative directory of the copied project")
     p.add_argument("--python", type=Path, metavar="PATH",

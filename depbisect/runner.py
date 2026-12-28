@@ -13,7 +13,19 @@ from .core import Outcome, apply
 EXCLUDED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".env",
             ".env.local", ".env.production", "node_modules", ".mypy_cache", ".tox",
             ".ssh", ".aws", ".npmrc", ".pypirc", "dist", "build"}
-def copy_project(source, destination, *, wheelhouse=None):
+def resolve_excluded(project, directory):
+    """Return the real path of a directory to leave out of the project copies."""
+    if directory.is_absolute() or directory.drive or directory.root or ".." in directory.parts:
+        raise ValueError(f"excluded directory must be relative to the project: {directory}")
+    project = project.resolve()
+    target = (project / directory).resolve()
+    if target == project or not target.is_relative_to(project):
+        raise ValueError(f"excluded directory must be inside the project: {directory}")
+    if not target.is_dir():
+        raise ValueError(f"excluded directory does not exist in the project: {directory}")
+    return target
+
+def copy_project(source, destination, *, wheelhouse=None, excluded=()):
     # No symlinks, no known private/build directories; copy only source selected by caller.
     def ignore(directory, names):
         parent = pathlib.Path(directory)
@@ -22,6 +34,7 @@ def copy_project(source, destination, *, wheelhouse=None):
         # Runner resolves both paths. Prune only this child, never another directory of the same name.
         if wheelhouse is not None and parent == wheelhouse.parent:
             ignored.add(wheelhouse.name)
+        ignored.update(n for n in names if parent / n in excluded)
         return ignored
     shutil.copytree(source, destination, ignore=ignore)
 
@@ -115,7 +128,7 @@ class _PhaseTimer:
 
 class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
-                 *, project_subdir=None, python=None, deadline=None):
+                 *, project_subdir=None, python=None, deadline=None, exclude_dirs=()):
         self.python = python
         self.good = good
         self.project = project.resolve()
@@ -125,6 +138,7 @@ class Runner:
         self.allow_index = allow_index
         self.project_subdir = project_subdir
         self.deadline = deadline
+        self.excluded = frozenset(resolve_excluded(self.project, d) for d in exclude_dirs)
         self._test_cwd(self.project)
 
     def _test_cwd(self, project):
@@ -166,7 +180,7 @@ class Runner:
             with tempfile.TemporaryDirectory(prefix="depbisect-") as root, timer:
                 root = pathlib.Path(root)
                 work = root / "project"
-                copy_project(self.project, work, wheelhouse=self.wheelhouse)
+                copy_project(self.project, work, wheelhouse=self.wheelhouse, excluded=self.excluded)
                 remaining()
                 # The copy can omit directories that exist in the checkout.
                 test_cwd = self._test_cwd(work)

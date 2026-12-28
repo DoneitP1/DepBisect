@@ -114,6 +114,19 @@ An external wheelhouse or one equal to the project root leaves the normal
 copy rules unchanged. Use a separate subdirectory to avoid copying wheels
 stored at the project root.
 
+Each probe copies the project again, so large generated data slows down every
+probe. Use `--exclude-dir DIR` on `bisect` or `probe` to leave a directory out
+of the copies. Repeat the option for more directories:
+
+```bash
+python -m depbisect bisect good.txt bad.txt --project ./my-test-project --exclude-dir data/generated --exclude-dir docs --wheelhouse ./trusted-wheels --execute --test python -- -m pytest -q
+```
+
+`DIR` is relative to `--project` and must name an existing directory inside it.
+Only that directory is skipped; one with the same name elsewhere is copied as
+usual. The original project is not changed. Tests that need files from an
+excluded directory will fail or be UNKNOWN, so exclude only what they do not use.
+
 Include pytest itself in your snapshots if needed. The tested command receives
 exit code semantics: **0 pass, 1 regression, anything else unknown**. Adapt
 test commands to that convention. Avoid commands that return 1 for setup
