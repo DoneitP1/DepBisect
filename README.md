@@ -300,6 +300,34 @@ Groups skipped for lack of budget have no entry in `repeated_candidates`.
 This is a consistency check, not statistical proof that a test is stable.
 The single-snapshot `probe` command still runs exactly once.
 
+### Confirm the final candidate with fresh probes
+
+If the tests or environment may have changed during reduction, reserve
+part of the probe budget for one last check:
+
+```bash
+python -m depbisect bisect demo/good.txt demo/bad.txt --project demo/project --wheelhouse demo/wheelhouse --execute --budget 20 --confirm-final 2 --json --test python test_regression.py
+```
+
+This leaves 18 probes for the search. After reduction (including any
+`--find-disjoint` search), the first failing subset runs twice more without
+using or updating the cache. The same `--time-budget` covers both stages.
+Use zero (the default) to disable confirmation. A positive reservation must
+be at least `--repeats` and leave two complete repeat groups for the baseline
+and changed snapshot.
+
+- `CONFIRMED` means every requested fresh probe failed. This checks the
+  failure only. It does not rerun removals or upgrade a `PARTIAL` result.
+- `NOT_REPRODUCED` means every fresh probe passed.
+- `INCONCLUSIVE` means mixed outcomes, any UNKNOWN or an incomplete run.
+- `NO_CANDIDATE` means reduction found no failing subset to retest.
+
+The original status, `trials`, repeat groups and search probe counts still
+describe reduction. With confirmation enabled, JSON adds
+`confirmation.requested`, `confirmation.status` and `confirmation.trials`.
+`summary.total_probes` and `summary.remaining_budget` account for both stages.
+An unconfirmed failure exits 2 and does not write a candidate file.
+
 ### Additional disjoint failure groups
 
 Pass `--find-disjoint` to bisect to search for additional independent
@@ -588,8 +616,9 @@ removal could not be tested within the budget. For example, `["a"]` means
 the check **without** the change to `a`. Both arrays refer only to the final
 candidate. Skipped checks never contribute to the trial count or outcome totals.
 
-Exit 0 means FOUND (or successful diff without `--fail-on-changes`); exit 2
-means other bisect statuses or usage error. Installation failures, dependency
+For bisect, exit 0 requires FOUND and, if requested, a confirmed failure.
+Other bisect results and usage errors exit 2. A successful diff without
+`--fail-on-changes` exits 0. Installation failures, dependency
 conflicts, subprocess timeouts and other test exit codes are UNKNOWN.
 
 ### Summarize a saved bisect report

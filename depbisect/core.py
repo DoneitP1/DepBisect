@@ -81,6 +81,23 @@ class Trial:
     # Only phases the probe reached; empty for a probe that returns a plain pair.
     phase_seconds: dict[str, float] = field(default_factory=dict)
 
+def confirmation_status(requested, outcomes):
+    if not requested or len(outcomes) != requested:
+        return "INCONCLUSIVE"
+    if all(o == Outcome.FAIL for o in outcomes):
+        return "CONFIRMED"
+    if all(o == Outcome.PASS for o in outcomes):
+        return "NOT_REPRODUCED"
+    return "INCONCLUSIVE"
+
+
+@dataclass
+class Confirmation:
+    requested: int
+    status: str
+    trials: list[Trial]
+
+
 @dataclass
 class Result:
     status: str
@@ -91,6 +108,7 @@ class Result:
     budget_skipped_removals: tuple[str, ...] = ()
     boundary_evidence: str | None = None
     disjoint_search: "DisjointSearch | None" = None
+    confirmation: Confirmation | None = None
 
 
 @dataclass(frozen=True)
@@ -134,24 +152,30 @@ class SearchDeadline:
         return max(0.0, self.clock() - self.started)
 
 
+def validate_confirmation(confirm_final, budget, repeats):
+    if type(confirm_final) is not int or confirm_final < 0:
+        raise ValueError("confirm-final must be a nonnegative integer")
+    if confirm_final and (confirm_final < repeats or budget - confirm_final < 2 * repeats):
+        raise ValueError("confirm-final needs at least --repeats attempts and must leave "
+                         "two complete repeat groups within --budget")
+
+
 def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1,
-            deadline: SearchDeadline | None = None, find_disjoint: bool = False) -> Result:
+            deadline: SearchDeadline | None = None, find_disjoint: bool = False,
+            confirm_final: int = 0) -> Result:
     """Find locally 1-minimal failing subsets under one shared search allowance."""
     if type(budget) is not int or budget < 2:
         raise ValueError("budget must be an integer >= 2")
     if type(repeats) is not int or repeats < 1:
         raise ValueError("repeats must be a positive integer")
+    validate_confirmation(confirm_final, budget, repeats)
+    search_budget = budget - confirm_final
     cache = {}
     trials = []
-    def evaluate(candidate):
-        key = tuple(candidate)
-        if key in cache:
-            return cache[key]
-        # Reserve a complete repeat group; a partial group cannot establish an outcome.
-        if budget - len(trials) < repeats:
-            return Outcome.UNKNOWN
+
+    def run_attempts(key, count, records):
         outcomes = []
-        for _ in range(repeats):
+        for _ in range(count):
             if deadline is not None and deadline.remaining() <= 0:
                 break
             started = monotonic()
@@ -164,13 +188,23 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
             # result is never allowed to establish passing/failing evidence.
             if deadline is not None and deadline.remaining() <= 0:
                 outcome, reason, reason_code = Outcome.UNKNOWN, "search time budget exhausted", "time_budget_exhausted"
-            trials.append(Trial(key, outcome, reason, duration, phase, reason_code,
-                                getattr(observation, "phase_seconds", {})))
+            records.append(Trial(key, outcome, reason, duration, phase, reason_code,
+                                 getattr(observation, "phase_seconds", {})))
             outcomes.append(outcome)
             if reason_code == "time_budget_exhausted":
                 if deadline is not None:
                     deadline.interrupted = True
                 break
+        return outcomes
+
+    def evaluate(candidate):
+        key = tuple(candidate)
+        if key in cache:
+            return cache[key]
+        # Reserve a complete repeat group; a partial group cannot establish an outcome.
+        if search_budget - len(trials) < repeats:
+            return Outcome.UNKNOWN
+        outcomes = run_attempts(key, repeats, trials)
         if not outcomes:
             return Outcome.UNKNOWN
         aggregate = (outcomes[0] if len(outcomes) == repeats and
@@ -181,7 +215,7 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
     def reduce_failure(changes):
         current = changes
         granularity = 2
-        while (len(current) >= 2 and len(trials) < budget and
+        while (len(current) >= 2 and len(trials) < search_budget and
                (deadline is None or deadline.remaining() > 0)):
             # Complement reduction catches multi-package interactions.
             size = (len(current) + granularity - 1) // granularity
@@ -251,6 +285,15 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
                 reason = ("TIME_BUDGET_EXHAUSTED" if deadline is not None and
                           deadline.remaining() <= 0 else "FIRST_FAILURE_NOT_ESTABLISHED")
             result.disjoint_search = DisjointSearch(tuple(groups), residual, reason)
+        if confirm_final:
+            # The first candidate is also the one --write-candidate exports.
+            # Do not reuse or replace evidence in the reduction cache.
+            fresh = []
+            status = "NO_CANDIDATE"
+            if result.changes:
+                outcomes = run_attempts(result.changes, confirm_final, fresh)
+                status = confirmation_status(confirm_final, outcomes)
+            result.confirmation = Confirmation(confirm_final, status, fresh)
         return result
 
     if evaluate(()) != Outcome.PASS:
