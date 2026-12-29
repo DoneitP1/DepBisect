@@ -14,6 +14,16 @@ _NOTES = {
     "REGRESSION_NOT_REPRODUCED": "No consistent failure was established.",
 }
 
+_STOP_REASONS = {
+    "FIRST_FAILURE_NOT_ESTABLISHED": "no failing group was established",
+    "RESIDUAL_EMPTY": "no residual changes remain",
+    "RESIDUAL_PASS": "the residual passed",
+    "RESIDUAL_UNKNOWN": "the residual outcome is UNKNOWN",
+    "BUDGET_EXHAUSTED": "probe budget exhausted",
+    "GROUP_NOT_VERIFIED": "the last group is not verified",
+    "TIME_BUDGET_EXHAUSTED": "time budget exhausted",
+}
+
 
 def _rows(changes):
     if not isinstance(changes, list):
@@ -36,6 +46,96 @@ def _rows(changes):
                 raise ValueError
         rows[name] = f"| `{name}` | {cells[0]} | {cells[1]} |"
     return rows
+
+
+def _removals(unknown, skipped, names):
+    if not isinstance(unknown, list) or not isinstance(skipped, list):
+        raise TypeError
+    removals = unknown + skipped
+    if any(not isinstance(name, str) or name != canonical(name) for name in removals):
+        raise ValueError
+    if len(set(removals)) != len(removals) or not set(removals) <= names:
+        raise ValueError
+    return unknown, skipped
+
+
+def _disjoint(report, status, rows, unknown, skipped, candidates):
+    if "disjoint_search" not in report:
+        return []
+    section = report["disjoint_search"]
+    if not isinstance(section, dict):
+        raise TypeError
+    groups = section["groups"]
+    if not isinstance(groups, list):
+        raise TypeError
+    stop = section["stop_reason"]
+    if not isinstance(stop, str) or stop not in _STOP_REASONS:
+        raise ValueError
+    remaining = None
+    if "remaining_changes" in section:
+        remaining = _rows(section["remaining_changes"])
+    parsed = []
+    seen = set()
+    for group in groups:
+        if not isinstance(group, dict):
+            raise TypeError
+        group_rows = _rows(group["changes"])
+        if not group_rows:
+            raise ValueError
+        one_minimal = group["one_minimal"]
+        if type(one_minimal) is not bool:
+            raise ValueError
+        group_unknown, group_skipped = _removals(
+            group["unknown_removals"], group["budget_skipped_removals"], group_rows.keys()
+        )
+        if bool(group_unknown or group_skipped) == one_minimal:
+            raise ValueError
+        if seen & group_rows.keys():
+            raise ValueError
+        seen |= group_rows.keys()
+        parsed.append((group_rows, one_minimal, group_unknown, group_skipped))
+    if len(seen) > candidates:
+        raise ValueError
+    if bool(parsed) != (status in ("FOUND", "PARTIAL")):
+        raise ValueError
+    if parsed:
+        first_rows, first_minimal, first_unknown, first_skipped = parsed[0]
+        if (first_rows != rows or first_minimal is not report["one_minimal"] or
+                set(first_unknown) != set(unknown) or set(first_skipped) != set(skipped)):
+            raise ValueError
+    if any(not minimal for _, minimal, _, _ in parsed[:-1]):
+        raise ValueError
+    if parsed:
+        if not parsed[-1][1]:
+            if stop not in ("GROUP_NOT_VERIFIED", "TIME_BUDGET_EXHAUSTED"):
+                raise ValueError
+        elif stop in ("GROUP_NOT_VERIFIED", "FIRST_FAILURE_NOT_ESTABLISHED"):
+            raise ValueError
+    elif stop not in ("FIRST_FAILURE_NOT_ESTABLISHED", "TIME_BUDGET_EXHAUSTED"):
+        raise ValueError
+    if remaining is not None:
+        verified = set()
+        for group_rows, one_minimal, _, _ in parsed:
+            if one_minimal:
+                verified |= group_rows.keys()
+        if remaining.keys() & verified:
+            raise ValueError
+        if parsed and bool(remaining) == (stop == "RESIDUAL_EMPTY"):
+            raise ValueError
+    lines = []
+    for number, (group_rows, one_minimal, group_unknown, group_skipped) in enumerate(parsed[1:], 2):
+        lines.append(f"### Additional failing group {number} ({len(group_rows)} of {candidates})")
+        table = ["| Package | Before | After |", "| --- | --- | --- |"]
+        table.extend(group_rows[name] for name in sorted(group_rows))
+        lines.append("\n".join(table))
+        lines.append("Verified 1-minimal." if one_minimal else "1-minimality unverified.")
+        checks = [f"- UNKNOWN without `{name}`" for name in sorted(group_unknown)]
+        checks += [f"- Budget exhausted before removing `{name}`" for name in sorted(group_skipped)]
+        if checks:
+            lines.append("\n".join(checks))
+    lines.append(f"Disjoint search stop: `{stop}` ({_STOP_REASONS[stop]}).")
+    lines.append("Only disjoint residuals are searched; passing residuals do not exclude other failures.")
+    return lines
 
 
 def _attempts(trials, summary):
@@ -81,14 +181,11 @@ def _markdown(report):
         if len(observed) != repeats or set(observed) != {"FAIL"}:
             raise ValueError
 
-    unknown = report["unknown_removals"]
-    skipped = report["budget_skipped_removals"]
-    if not isinstance(unknown, list) or not isinstance(skipped, list):
-        raise TypeError
+    unknown, skipped = _removals(
+        report["unknown_removals"], report["budget_skipped_removals"], rows.keys()
+    )
     removals = unknown + skipped
     if bool(removals) != (status == "PARTIAL"):
-        raise ValueError
-    if len(set(removals)) != len(removals) or not set(removals) <= rows.keys():
         raise ValueError
 
     if not trials:
@@ -108,6 +205,7 @@ def _markdown(report):
         checks = [f"- UNKNOWN without `{name}`" for name in sorted(unknown)]
         checks += [f"- Budget exhausted before removing `{n}`" for n in sorted(skipped)]
         lines.append("\n".join(checks))
+    lines.extend(_disjoint(report, status, rows, unknown, skipped, candidates))
     if summary.get("time_budget_exhausted") is True:
         lines.append("Search time budget exhausted; incomplete repeat groups are UNKNOWN.")
     if repeats > 1:
