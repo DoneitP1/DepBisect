@@ -17,7 +17,7 @@ from .lockfiles import (
     validate_pair,
     validate_snapshot,
 )
-from .runner import ExitCodePolicy, ProbeResult, Runner, inspect_python
+from .runner import TIMEOUT_PHASES, ExitCodePolicy, ProbeResult, Runner, inspect_python
 from .summary import summarize
 from .reports import REPORT_VERSION, envelope
 
@@ -72,6 +72,19 @@ def _add_exit_options(parser):
                         help="replace passing test exit code set (default 0)")
     parser.add_argument("--fail-codes", type=_parse_codes, default=None, metavar="CODES",
                         help="replace failing test exit code set (default 1)")
+
+
+def _add_timeout_options(parser):
+    parser.add_argument("--timeout", type=float, default=120, metavar="SECONDS",
+                        help="limit for each subprocess (default 120)")
+    for phase in TIMEOUT_PHASES:
+        parser.add_argument(f"--{phase.replace('_', '-')}-timeout", type=float, metavar="SECONDS",
+                            help=f"limit for the {phase.replace('_', ' ')} phase (default: --timeout)")
+
+
+def _timeout_overrides(args):
+    given = {phase: getattr(args, f"{phase}_timeout") for phase in TIMEOUT_PHASES}
+    return {phase: seconds for phase, seconds in given.items() if seconds is not None}
 
 
 def _exit_policy(args):
@@ -171,6 +184,9 @@ def _validate_execution_args(parser, args):
         parser.error("budget must be >= 2 and timeout must be a finite number > 0")
     elif invalid_timeout:
         parser.error("timeout must be a finite number > 0")
+    for phase, seconds in _timeout_overrides(args).items():
+        if not math.isfinite(seconds) or seconds <= 0:
+            parser.error(f"{phase.replace('_', ' ')} timeout must be a finite number > 0")
     if args.mode == "bisect" and args.repeats < 1:
         parser.error("repeats must be a positive integer")
     if args.mode == "bisect" and args.time_budget is not None and (
@@ -185,6 +201,8 @@ def _prepare_runner(parser, args, extra, snapshot, bad=None):
         options["exclude_dirs"] = args.exclude_dir
     if args.pass_codes is not None or args.fail_codes is not None:
         options["exit_policy"] = _exit_policy(args)
+    if _timeout_overrides(args):
+        options["phase_timeouts"] = _timeout_overrides(args)
     info = selected = None
     if args.python is not None:
         options["python"] = args.python.absolute()
@@ -476,7 +494,7 @@ def _run(argv):
             p.add_argument("--repeats", type=int, default=1,
                            help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
             p.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
-            p.add_argument("--timeout", type=float, default=120)
+            _add_timeout_options(p)
             _add_exit_options(p)
             p.add_argument("--test", nargs="+", required=True,
                            help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
@@ -503,7 +521,7 @@ def _run(argv):
     p.add_argument("--wheelhouse", type=Path)
     p.add_argument("--allow-index", action="store_true")
     p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
-    p.add_argument("--timeout", type=float, default=120)
+    _add_timeout_options(p)
     _add_exit_options(p)
     p.add_argument("--test", nargs="+", required=True,
                    help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
