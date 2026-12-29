@@ -156,7 +156,12 @@ class UvLockTests(unittest.TestCase):
     def test_export_pins_is_static_sorted_and_reproducible(self):
         with tempfile.TemporaryDirectory() as directory:
             lock = Path(directory) / "snapshot.toml"
-            lock.write_text(self.good_text.replace('"certifi"', '"Z_pkg"'), encoding="utf-8")
+            lock.write_text(
+                self.good_text.replace('"certifi"', '"Z_pkg"').replace(
+                    "certifi-2025.8.3-py3-none-any.whl", "z_pkg-2025.8.3-py3-none-any.whl"
+                ),
+                encoding="utf-8",
+            )
             expected = b"idna==3.10\nz-pkg==2025.8.3\n"
             for name in ("first.txt", "second.txt"):
                 target = Path(directory) / name
@@ -346,7 +351,7 @@ class UvLockTests(unittest.TestCase):
 
     def test_uv_distribution_name_validation_and_duplicates(self):
         valid_wheel = (
-            'url = "https://files.pythonhosted.org/packages/ab/cd/demo_pkg-1.0-py3-none-any.whl", '
+            'url = "https://files.pythonhosted.org/packages/ab/cd/foo_bar_baz_2-1.0-py3-none-any.whl", '
             'hash = "sha256:' + "a" * 64 + '", size = 100'
         )
         valid_lock = f"""
@@ -398,6 +403,92 @@ wheels = [{{ {valid_wheel} }}]
         )
         with self.assertRaisesRegex(ValueError, "duplicate dependencies"):
             self.parse_mutated(dup_dep)
+
+    def test_wheel_filename_mismatches_rejected(self):
+        def make_lock(pkg_name, pkg_version, *wheel_filenames):
+            wheels = ", ".join(
+                f'{{ url = "https://files.pythonhosted.org/packages/ab/cd/{filename}", '
+                f'hash = "sha256:{"a" * 64}" }}'
+                for filename in wheel_filenames
+            )
+            return f"""
+version = 1
+revision = 5
+requires-python = ">=3.11"
+
+[[package]]
+name = "app"
+version = "0.1.0"
+source = {{ virtual = "." }}
+dependencies = [{{ name = "{pkg_name}" }}]
+
+[[package]]
+name = "{pkg_name}"
+version = "{pkg_version}"
+source = {{ registry = "https://pypi.org/simple" }}
+wheels = [{wheels}]
+"""
+
+        cases = [
+            ("certifi", "2025.8.3", ("idna-2025.8.3-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-3.11-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-3.10.1-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-3.10rc1-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-3.10.post1-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-3.10+local-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-1!3.10-py3-none-any.whl",)),
+            ("foo-bar", "1.0", ("foo-bar-1.0-py3-none-any.whl",)),
+            ("foo-bar", "1.0", ("foobar-1.0-py3-none-any.whl",)),
+            ("idna", "3.10", ("-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-3.10-1-extra-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-3.10-abc-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-3.10--py3-none-any.whl",)),
+            ("idna", "3.10", ("_idna-3.10-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna_-3.10-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-notaversion-py3-none-any.whl",)),
+            ("idna", "3.10", ("idna-3.10-py3-none-any.whl", "other-3.10-py3-none-any.whl")),
+        ]
+        for pkg_name, pkg_version, filenames in cases:
+            with self.subTest(pkg_name=pkg_name, pkg_version=pkg_version, filenames=filenames):
+                with self.assertRaisesRegex(ValueError, "wheel filename"):
+                    self.parse_mutated(make_lock(pkg_name, pkg_version, *filenames))
+
+    def test_wheel_filename_normalized_equivalence(self):
+        def make_lock(pkg_name, pkg_version, wheel_filename):
+            return f"""
+version = 1
+revision = 5
+requires-python = ">=3.11"
+
+[[package]]
+name = "app"
+version = "0.1.0"
+source = {{ virtual = "." }}
+dependencies = [{{ name = "{pkg_name}" }}]
+
+[[package]]
+name = "{pkg_name}"
+version = "{pkg_version}"
+source = {{ registry = "https://pypi.org/simple" }}
+wheels = [{{ url = "https://files.pythonhosted.org/packages/ab/cd/{wheel_filename}", hash = "sha256:{"a" * 64}" }}]
+"""
+
+        cases = [
+            ("Foo_bar.baz-2", "1.0.0", "foo_bar_baz_2-1.0-py3-none-any.whl", "foo-bar-baz-2"),
+            ("Foo_bar.baz-2", "1.0", "FOO.BAR_baz.2-1.0.0-py2.py3-none-any.whl", "foo-bar-baz-2"),
+            ("demo", "1.0rc1", "demo-1.0c01-py3-none-any.whl", "demo"),
+            ("demo", "1.0-1", "demo-1.0.post1-py3-none-any.whl", "demo"),
+            ("demo", "1.0.dev0", "demo-1.0dev-py3-none-any.whl", "demo"),
+            ("demo", "0!1.0", "demo-v1.0.0-py3-none-any.whl", "demo"),
+            ("demo", "1.0+local.1", "demo-1.0+LOCAL_01-py3-none-any.whl", "demo"),
+            ("idna", "3.10", "idna-3.10-1-py3-none-any.whl", "idna"),
+            ("idna", "3.10", "idna-3.10-2a-py3-none-any.whl", "idna"),
+        ]
+        for pkg_name, pkg_version, filename, expected_name in cases:
+            with self.subTest(pkg_name=pkg_name, pkg_version=pkg_version, filename=filename):
+                snap = self.parse_mutated(make_lock(pkg_name, pkg_version, filename))
+                self.assertEqual(snap.pins, {expected_name: pkg_version})
 
 
 if __name__ == "__main__":

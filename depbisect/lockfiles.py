@@ -7,7 +7,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-from .core import DIST_NAME, PIN, VERSION, Change, canonical, read_pins
+from .core import DIST_NAME, PIN, Change, canonical, pep440_key, read_pins
 
 try:
     import tomllib
@@ -17,8 +17,29 @@ except ImportError:  # Python 3.10 remains supported for flat snapshots.
 _RANGE = re.compile(
     r">=\s*(\d+)\.(\d+)(?:\.(\d+))?(?:\s*,\s*<\s*(\d+)\.(\d+)(?:\.(\d+))?)?"
 )
+_WHEEL_BUILD_TAG = re.compile(r"[0-9][A-Za-z0-9_]*")
 _PYPI = "https://pypi.org/simple"
 INPUT_FORMATS = ("auto", "flat", "uv")
+
+
+def _wheel_matches_package(path: str, name: str, version_key) -> bool:
+    """Validate wheel basename distribution and PEP 440 version without touching artifacts."""
+    basename = path.rsplit("/", 1)[-1]
+    if not basename.endswith(".whl"):
+        return False
+    parts = basename[:-4].split("-")
+    if len(parts) == 5:
+        dist_part, ver_part, build_part = parts[0], parts[1], None
+    elif len(parts) == 6:
+        dist_part, ver_part, build_part = parts[0], parts[1], parts[2]
+    else:
+        return False
+    if build_part is not None and not _WHEEL_BUILD_TAG.fullmatch(build_part):
+        return False
+    if not DIST_NAME.fullmatch(dist_part) or canonical(dist_part) != name:
+        return False
+    wheel_version = pep440_key(ver_part)
+    return wheel_version is not None and wheel_version == version_key
 
 
 @dataclass(frozen=True)
@@ -208,7 +229,8 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
         if not isinstance(name, str) or not isinstance(version, str) or not PIN.fullmatch(f"{name}=={version}"):
             reject("invalid exact package name/version")
         name = canonical(name)
-        if not VERSION.fullmatch(version):
+        version_key = pep440_key(version)
+        if version_key is None:
             reject(f"{name} is not locked to a valid PEP 440 version")
         if name in graph:
             reject(f"multiple entries for {name}")
@@ -249,6 +271,8 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
                 or not parsed.path.endswith(("-py3-none-any.whl", "-py2.py3-none-any.whl"))
             ):
                 reject(f"{name} has a non-universal or non-PyPI wheel")
+            if not _wheel_matches_package(parsed.path, name, version_key):
+                reject(f"{name} has a wheel filename that does not match {name}=={version}")
             if not isinstance(wheel.get("hash"), str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", wheel["hash"]):
                 reject(f"{name} has invalid wheel hash metadata")
         pins[name] = version
