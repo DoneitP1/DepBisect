@@ -3,7 +3,7 @@
 import json
 from collections import Counter
 
-from .core import PIN, Outcome, canonical
+from .core import PIN, Outcome, canonical, confirmation_status, validate_confirmation
 from .reports import unwrap
 
 _NOTES = {
@@ -63,6 +63,30 @@ def _attempts(trials, summary):
     return f"{attempts} {unit} ({totals})", repeats
 
 
+def _confirmation(report, repeats):
+    block, summary = report["confirmation"], report["summary"]
+    requested, fresh = block["requested"], block["trials"]
+    budget = summary["budget"]
+    if type(budget) is not int or not requested or not isinstance(fresh, list) or len(fresh) > requested:
+        raise ValueError
+    validate_confirmation(requested, budget, repeats)
+    count = len(report["trials"])
+    total = count + len(fresh)
+    if summary["total_probes"] != total or summary["remaining_budget"] != budget - total:
+        raise ValueError
+    if count > budget - requested or any(t["changes"] != report["changes"] for t in fresh):
+        raise ValueError
+    if report["changes"]:
+        status = confirmation_status(requested, [Outcome(t["outcome"]) for t in fresh])
+    elif not fresh:
+        status = "NO_CANDIDATE"
+    else:
+        raise ValueError
+    if status != block["status"]:
+        raise ValueError
+    return f"Final confirmation: {status} ({len(fresh)}/{requested} fresh probes)."
+
+
 def _markdown(report):
     status = report["status"]
     note = _NOTES[status]
@@ -99,6 +123,8 @@ def _markdown(report):
         note = "No attempt on the changed snapshot was recorded."
 
     lines = [f"## DepBisect `{status}`", counts, note]
+    if "confirmation" in report:
+        lines.append(_confirmation(report, repeats))
     if rows:
         lines.append(f"### Failing subset ({len(rows)} of {candidates})")
         table = ["| Package | Before | After |", "| --- | --- | --- |"]

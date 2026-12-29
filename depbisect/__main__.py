@@ -9,7 +9,7 @@ import sys
 from time import monotonic
 from collections import Counter
 from . import __version__
-from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
+from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate, validate_confirmation
 from .lockfiles import (
     INPUT_FORMATS,
     _decode_snapshot,
@@ -171,6 +171,11 @@ def _validate_execution_args(parser, args):
         parser.error("timeout must be a finite number > 0")
     if args.mode == "bisect" and args.repeats < 1:
         parser.error("repeats must be a positive integer")
+    if args.mode == "bisect":
+        try:
+            validate_confirmation(args.confirm_final, args.budget, args.repeats)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.mode == "bisect" and args.time_budget is not None and (
         not math.isfinite(args.time_budget) or args.time_budget <= 0
     ):
@@ -447,6 +452,8 @@ def _run(argv):
             p.add_argument("--include", action="append", type=_package_name, metavar="NAME",
                            help="only vary this package's change (repeat for multiple packages)")
             p.add_argument("--budget", type=int, default=64)
+            p.add_argument("--confirm-final", type=int, default=0, metavar="N",
+                           help="reserve N probes within --budget to retest the first failing subset")
             p.add_argument("--time-budget", type=float, metavar="SECONDS",
                            help="total monotonic search time allowance; subprocess timeouts are capped by time remaining")
             p.add_argument("--find-disjoint", action="store_true",
@@ -595,9 +602,13 @@ def _run(argv):
             runner.deadline = deadline
         probe = _with_progress(runner, args.budget, deadline) if args.progress else runner
         result = isolate(changes, probe, args.budget, repeats=args.repeats,
-                         find_disjoint=args.find_disjoint, **deadline_options)
+                         find_disjoint=args.find_disjoint, confirm_final=args.confirm_final, **deadline_options)
         time_exhausted = deadline is not None and deadline.remaining() <= 0
         report = asdict(result)
+        confirmation = result.confirmation
+        if confirmation is None:
+            report.pop("confirmation")
+        confirmed = confirmation is None or confirmation.status == "CONFIRMED"
         if not args.find_disjoint:
             report.pop("disjoint_search", None)
         else:
@@ -641,6 +652,11 @@ def _run(argv):
         report["next_step"] = _next_step(result, scoped=bool(scope), time_exhausted=time_exhausted)
         if args.repeats > 1 and result.status != "FOUND":
             report["next_step"] += " Inspect repeated candidate outcomes and allow sufficient budget for all repetitions."
+        if confirmation is not None:
+            total = len(result.trials) + len(confirmation.trials)
+            report["summary"].update(total_probes=total, remaining_budget=args.budget - total)
+            if result.changes and not confirmed:
+                report["next_step"] = "Fresh probes did not confirm the failure. Inspect confirmation trials before sharing."
         if good_snapshot.format == "uv":
             report["reproducibility_note"] = _UV_PROJECTION_NOTE
         if args.write_candidate is not None:
@@ -650,7 +666,7 @@ def _run(argv):
                 trial.changes == result.changes and trial.outcome == Outcome.FAIL
                 for trial in result.trials
             )
-            if observed_failure:
+            if observed_failure and confirmed:
                 pins = apply(good, result.changes)
                 digest = _write_pins(args.write_candidate, pins)
                 report["candidate_export"] = {
@@ -663,7 +679,8 @@ def _run(argv):
             else:
                 report["candidate_export"] = {
                     "status": "NOT_WRITTEN",
-                    "reason": "no observed failing candidate available",
+                    "reason": ("fresh probes did not confirm the failure" if observed_failure
+                               else "no observed failing candidate available"),
                 }
         if args.json:
             _emit_report(args, report)
@@ -707,6 +724,11 @@ def _run(argv):
             for trial in result.trials:
                 print(f"  {trial.outcome.value:7} [{', '.join(c.name for c in trial.changes) or 'baseline'}] "
                       f"{trial.reason} ({trial.duration_seconds:.2f}s)")
+            if confirmation is not None:
+                print(f"Final confirmation: {confirmation.status} "
+                      f"({len(confirmation.trials)}/{confirmation.requested} fresh probes)")
+                for trial in confirmation.trials:
+                    print(f"  {trial.outcome.value:7} {trial.reason} ({trial.duration_seconds:.2f}s)")
             print(f"Next: {report['next_step']}")
             if "candidate_export" in report:
                 export = report["candidate_export"]
@@ -718,7 +740,7 @@ def _run(argv):
                     print(f"Candidate snapshot not written: {export['reason']}")
             if "reproducibility_note" in report:
                 print(report["reproducibility_note"])
-        return 0 if result.status == "FOUND" else 2
+        return 0 if result.status == "FOUND" and confirmed else 2
     except (OSError, ValueError) as exc:
         parser.error(str(exc), _PATH if isinstance(exc, OSError) else _SNAPSHOT)
 if __name__ == "__main__":
