@@ -217,6 +217,15 @@ def _runtime(args, selected):
     }
 
 
+def _phase_totals(trials):
+    """Sum only phases reached by actual probes, including measured zeros."""
+    samples = {}
+    for trial in trials:
+        for phase, seconds in trial.phase_seconds.items():
+            samples.setdefault(phase, []).append(seconds)
+    return {phase: math.fsum(values) for phase, values in samples.items()}
+
+
 def _repeated_candidate(attempts, start, repeats=None):
     """Summarize the recorded trials in one complete repeat group."""
     counts = Counter(t.outcome for t in attempts)
@@ -620,6 +629,7 @@ def _run(argv):
             "budget": args.budget,
             "probes": len(result.trials),
             "total_probe_seconds": math.fsum(t.duration_seconds for t in result.trials),
+            "total_phase_seconds": _phase_totals(result.trials),
             "outcomes": {outcome: counts[outcome] for outcome in ("PASS", "FAIL", "UNKNOWN")},
             "unknown_reasons": dict(Counter(
                 trial.reason for trial in result.trials if trial.outcome.value == "UNKNOWN"
@@ -670,6 +680,11 @@ def _run(argv):
         else:
             print(f"Status: {result.status} | probes: {len(result.trials)} | verified 1-minimal: {result.one_minimal}"
                   f" | probe time: {report['summary']['total_probe_seconds']:.2f}s")
+            phases = report["summary"]["total_phase_seconds"]
+            if phases:
+                print("Probe time by phase: " + ", ".join(
+                    f"{phase}={seconds:.2f}s" for phase, seconds in phases.items()
+                ))
             if selected:
                 print(f"Probe interpreter {selected['python_implementation']} {selected['python_version']}")
             if deadline is not None:
