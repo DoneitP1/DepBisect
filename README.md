@@ -334,6 +334,20 @@ Each line shows the probe number, budget and candidate size. The completion
 line includes the outcome and reason. Cache hits stay silent, and `--json`
 still writes a single report to stdout.
 
+For machine-readable progress, use `bisect --progress-json` instead of
+`--progress`. Each actual attempt emits two JSON Lines records on stderr:
+
+```jsonl
+{"event": "start", "attempt": 1, "candidate_size": 0}
+{"event": "finish", "attempt": 1, "candidate_size": 0, "outcome": "PASS", "reason_code": "test_passed"}
+```
+
+Attempts are numbered from 1, including repeats. `candidate_size` counts
+changed packages. Finish events use the trial's outcome and reason code
+(`null` if unavailable), not free-form output, paths or test arguments.
+Skipped candidates produce no events. Use `--json` alongside this option
+to get the final report on stdout.
+
 ## Export a failing candidate (v0.3)
 
 Save the exact candidate package pins for reproducing the failure outside the

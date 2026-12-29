@@ -17,7 +17,7 @@ from .lockfiles import (
     validate_pair,
     validate_snapshot,
 )
-from .runner import ExitCodePolicy, ProbeResult, Runner, inspect_python
+from .runner import ExitCodePolicy, Runner, inspect_python
 from .summary import summarize
 from .reports import REPORT_VERSION, envelope
 
@@ -107,25 +107,20 @@ def _next_step(result, *, scoped=False, time_exhausted=False):
     }[result.status]
 
 
-def _with_progress(probe, budget, deadline=None):
-    # isolate calls the probe only for cache misses within budget.
-    count = 0
+def _progress_reporter(budget, as_json):
+    def report(attempt, size, trial):
+        if as_json:
+            event = {"event": "start" if trial is None else "finish",
+                     "attempt": attempt, "candidate_size": size}
+            if trial is not None:
+                event.update(outcome=trial.outcome.value, reason_code=trial.reason_code)
+            print(json.dumps(event), file=sys.stderr, flush=True)
+        else:
+            label = f"Probe {attempt}/{budget} (changes={size})"
+            status = "started" if trial is None else f"{trial.outcome.value}: {trial.reason}"
+            print(f"{label} {status}", file=sys.stderr, flush=True)
 
-    def run(changes):
-        nonlocal count
-        count += 1
-        label = f"Probe {count}/{budget} (changes={len(changes)})"
-        print(f"{label} started", file=sys.stderr, flush=True)
-        observation = probe(changes)
-        if deadline is not None and deadline.remaining() <= 0:
-            observation = ProbeResult(Outcome.UNKNOWN, "search time budget exhausted",
-                                      getattr(observation, "phase", None), "time_budget_exhausted",
-                                      getattr(observation, "phase_seconds", None))
-        outcome, reason = observation
-        print(f"{label} {outcome.value}: {reason}", file=sys.stderr, flush=True)
-        return observation
-
-    return run
+    return report
 
 
 def _pep440_changes(good, bad, changes, detailed):
@@ -453,7 +448,10 @@ def _run(argv):
                            help="search residual changes for additional failing groups under the same budgets")
             p.add_argument("--repeats", type=int, default=1,
                            help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
-            p.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
+            progress = p.add_mutually_exclusive_group()
+            progress.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
+            progress.add_argument("--progress-json", action="store_true",
+                                  help="emit probe start and finish events as JSON Lines on stderr")
             p.add_argument("--timeout", type=float, default=120)
             _add_exit_options(p)
             p.add_argument("--test", nargs="+", required=True,
@@ -593,9 +591,11 @@ def _run(argv):
         deadline_options = {"deadline": deadline} if deadline is not None else {}
         if deadline is not None:
             runner.deadline = deadline
-        probe = _with_progress(runner, args.budget, deadline) if args.progress else runner
-        result = isolate(changes, probe, args.budget, repeats=args.repeats,
-                         find_disjoint=args.find_disjoint, **deadline_options)
+        on_attempt = None
+        if args.progress or args.progress_json:
+            on_attempt = _progress_reporter(args.budget, args.progress_json)
+        result = isolate(changes, runner, args.budget, repeats=args.repeats,
+                         find_disjoint=args.find_disjoint, on_attempt=on_attempt, **deadline_options)
         time_exhausted = deadline is not None and deadline.remaining() <= 0
         report = asdict(result)
         if not args.find_disjoint:

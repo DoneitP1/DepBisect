@@ -168,21 +168,27 @@ class TimeBudgetTests(unittest.TestCase):
             good.write_text("a==1\n")
             bad.write_text("a==2\n")
             output = io.StringIO()
+            progress = io.StringIO()
 
             def oracle(changes):
                 clock.advance(1)
                 return (Outcome.FAIL if changes else Outcome.PASS), "test"
 
             with patch("depbisect.__main__.SearchDeadline", return_value=deadline), \
-                 patch("depbisect.__main__.Runner", return_value=oracle), contextlib.redirect_stdout(output):
+                 patch("depbisect.__main__.Runner", return_value=oracle), \
+                 contextlib.redirect_stderr(progress), contextlib.redirect_stdout(output):
                 code = main(["bisect", str(good), str(bad), "--project", directory,
-                             "--wheelhouse", directory, "--execute", "--time-budget", "2.5",
+                             "--wheelhouse", directory, "--execute", "--time-budget", "2.5", "--progress-json",
                              "--repeats", "2", "--json", "--write-candidate", str(export), "--test", "python"])
             report = json.loads(output.getvalue())
             self.assertEqual(code, 2)
             self.assertFalse(export.exists())
             self.assertEqual(report["summary"]["probes"], 3)
             self.assertTrue(report["summary"]["time_budget_exhausted"])
+            events = [json.loads(line) for line in progress.getvalue().splitlines()]
+            self.assertEqual([event["attempt"] for event in events], [1, 1, 2, 2, 3, 3])
+            self.assertEqual(events[-1], {"event": "finish", "attempt": 3, "candidate_size": 1,
+                                          "outcome": "UNKNOWN", "reason_code": "time_budget_exhausted"})
             self.assertEqual(report["repeated_candidates"][-1]["outcome"], "UNKNOWN")
             self.assertEqual(report["repeated_candidates"][-1]["reason"], "TIME_BUDGET_EXHAUSTED")
             report_path.write_text(output.getvalue())
