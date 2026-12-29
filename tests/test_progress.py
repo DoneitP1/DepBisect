@@ -68,6 +68,24 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(len(lines), 4)
         self.assertEqual(lines[-1], "Probe 2/2 (changes=2) FAIL: test exit 1")
 
+    def test_json_progress_matches_actual_trials(self):
+        default, _, _ = self.run_bisect()
+        report, lines, starts = self.run_bisect("--progress-json")
+        self.assertEqual(default, report)
+        events = [json.loads(line) for line in lines]
+        self.assertEqual(len(events), 2 * len(report["trials"]))
+        for index, trial in enumerate(report["trials"]):
+            fields = {"attempt": index + 1, "candidate_size": len(trial["changes"])}
+            self.assertEqual(json.loads(starts[index][-1]), {"event": "start", **fields})
+            self.assertEqual(events[2 * index + 1], {
+                "event": "finish", **fields, "outcome": trial["outcome"],
+                "reason_code": trial["reason_code"],
+            })
+
+        partial, lines, _ = self.run_bisect("--progress-json", "--budget", "2")
+        self.assertEqual(partial["status"], "PARTIAL")
+        self.assertEqual(len(lines), 4)
+
     def test_progress_is_opt_in(self):
         default, lines, _ = self.run_bisect()
         enabled, _, _ = self.run_bisect("--progress")

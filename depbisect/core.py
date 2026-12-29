@@ -135,8 +135,13 @@ class SearchDeadline:
 
 
 def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1,
-            deadline: SearchDeadline | None = None, find_disjoint: bool = False) -> Result:
-    """Find locally 1-minimal failing subsets under one shared search allowance."""
+            deadline: SearchDeadline | None = None, find_disjoint: bool = False,
+            on_attempt: Callable[[int, int, Trial | None], None] | None = None) -> Result:
+    """Find locally 1-minimal failing subsets under one shared search allowance.
+
+    on_attempt receives the one-based attempt number, candidate size and
+    either None at the start or the recorded trial at the finish.
+    """
     if type(budget) is not int or budget < 2:
         raise ValueError("budget must be an integer >= 2")
     if type(repeats) is not int or repeats < 1:
@@ -155,6 +160,8 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
             if deadline is not None and deadline.remaining() <= 0:
                 break
             started = monotonic()
+            if on_attempt is not None:
+                on_attempt(len(trials) + 1, len(key), None)
             observation = probe(key)
             outcome, reason = observation
             duration = monotonic() - started
@@ -166,6 +173,8 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
                 outcome, reason, reason_code = Outcome.UNKNOWN, "search time budget exhausted", "time_budget_exhausted"
             trials.append(Trial(key, outcome, reason, duration, phase, reason_code,
                                 getattr(observation, "phase_seconds", {})))
+            if on_attempt is not None:
+                on_attempt(len(trials), len(key), trials[-1])
             outcomes.append(outcome)
             if reason_code == "time_budget_exhausted":
                 if deadline is not None:
