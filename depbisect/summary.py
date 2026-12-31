@@ -3,7 +3,7 @@
 import json
 from collections import Counter
 
-from .core import PIN, Outcome, canonical
+from .core import PIN, Outcome, canonical, validate_atomic_groups
 from .reports import unwrap
 
 _NOTES = {
@@ -88,7 +88,20 @@ def _markdown(report):
     removals = unknown + skipped
     if bool(removals) != (status == "PARTIAL"):
         raise ValueError
-    if len(set(removals)) != len(removals) or not set(removals) <= rows.keys():
+    units = set(rows)
+    grouped = "atomic_groups" in report or "minimality_unit" in report
+    if grouped:
+        groups = report["atomic_groups"]
+        if report["minimality_unit"] != "group" or not isinstance(groups, list) or not groups:
+            raise ValueError
+        for group in validate_atomic_groups(groups):
+            # A reported candidate must contain all or none of each group.
+            if units.intersection(group):
+                if not set(group) <= units:
+                    raise ValueError
+                units.difference_update(group)
+                units.add("+".join(group))
+    if len(set(removals)) != len(removals) or not set(removals) <= units:
         raise ValueError
 
     if not trials:
@@ -99,6 +112,10 @@ def _markdown(report):
         note = "No attempt on the changed snapshot was recorded."
 
     lines = [f"## DepBisect `{status}`", counts, note]
+    if grouped:
+        lines.append("Minimality is group-level only. Each ungrouped package is a single unit.")
+        if units:
+            lines.append("Candidate units: " + ", ".join(f"`{u}`" for u in sorted(units)))
     if rows:
         lines.append(f"### Failing subset ({len(rows)} of {candidates})")
         table = ["| Package | Before | After |", "| --- | --- | --- |"]
