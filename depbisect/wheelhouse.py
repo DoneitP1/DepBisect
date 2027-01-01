@@ -5,7 +5,10 @@ import stat
 
 
 def inventory(good, bad, directory):
-    """Return required pin records and their matching wheel filenames."""
+    """Return required pin records and their matching wheel filenames.
+
+    ``bad`` may be None to inventory the required wheels of one snapshot.
+    """
     from .core import canonical
     try:
         from packaging.utils import InvalidWheelFilename, parse_wheel_filename
@@ -28,7 +31,8 @@ def inventory(good, bad, directory):
         found.setdefault((canonical(name), version), []).append(path.name)
 
     required = {}
-    for side, pins in (("good", good), ("bad", bad)):
+    sides = [("good", good)] if bad is None else [("good", good), ("bad", bad)]
+    for side, pins in sides:
         for name, text in pins.items():
             try:
                 version = Version(text)
@@ -68,7 +72,7 @@ def _wheel_sha256(path):
 
 def verify_hashes(report, good, bad, directory):
     """Check exact lock filenames, per snapshot, without opening wheel archives."""
-    if any(snapshot.wheel_hashes is None for snapshot in (good, bad)):
+    if bad is None or any(snapshot.wheel_hashes is None for snapshot in (good, bad)):
         raise ValueError("--verify-hashes requires two supported uv locks")
     digests = {}
     checks = []

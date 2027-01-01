@@ -211,6 +211,17 @@ compatibility, artifact integrity, or a successful install. Exit 0 means
 all required names/versions have matching filenames, 1 means missing
 pairs, and 2 means invalid input.
 
+To prepare a replay, one snapshot can be inventoried on its own by omitting the
+known-bad snapshot. Its required and missing wheels are reported under the
+`good` snapshot name, and the paired output is unchanged:
+
+```bash
+depbisect check-wheelhouse replay.txt --wheelhouse ./wheels --json
+```
+
+`--verify-hashes` still requires the pair of supported uv locks, and
+`--bad-format` still requires a second snapshot.
+
 When both snapshots are supported uv locks, optionally compare local wheel
 bytes against their recorded SHA-256 digests:
 

@@ -55,6 +55,59 @@ class WheelhouseInventoryTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(main(base), 0)
 
+    def test_single_flat_snapshot_inventory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            snapshot, wheels = root / "flat.txt", root / "wheels"
+            wheels.mkdir()
+            snapshot.write_text("demo-lib==1.0\nother-lib==2.0\n", encoding="utf-8")
+            args = ["check-wheelhouse", str(snapshot), "--wheelhouse", str(wheels), "--json"]
+            with patch("depbisect.__main__.Runner") as runner, \
+                 patch("subprocess.Popen", side_effect=AssertionError("static command launched a subprocess")), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(args), 1)
+            runner.assert_not_called()
+            report = json.loads(output.getvalue())
+            self.assertEqual([entry["name"] for entry in report["required"]], ["demo-lib", "other-lib"])
+            self.assertEqual([(entry["name"], entry["snapshots"]) for entry in report["missing"]],
+                             [("demo-lib", ["good"]), ("other-lib", ["good"])])
+            self.assertIn("compatibility", report["note"])
+            (wheels / "demo_lib-1.0-py3-none-any.whl").touch()
+            (wheels / "other_lib-2.0-py3-none-any.whl").touch()
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(args), 0)
+            self.assertEqual(json.loads(output.getvalue())["missing"], [])
+
+    def test_single_snapshot_empty_inventory_and_text_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            empty, snapshot, wheels = root / "empty.txt", root / "flat.txt", root / "wheels"
+            wheels.mkdir()
+            empty.write_text("# nothing pinned\n", encoding="utf-8")
+            snapshot.write_text("demo-lib==1.0\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["check-wheelhouse", str(empty), "--wheelhouse", str(wheels), "--json"]), 0)
+            report = json.loads(output.getvalue())
+            self.assertEqual((report["required"], report["missing"]), ([], []))
+            stream = io.TextIOWrapper(io.BytesIO(b"demo-lib==1.0\n"))
+            with patch("sys.stdin", stream), contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["check-wheelhouse", "-", "--input-format", "flat",
+                                       "--wheelhouse", str(wheels)]), 1)
+            text = output.getvalue()
+            self.assertIn("Required: 1; missing: 1", text)
+            self.assertIn("demo-lib==1.0 (good)", text)
+
+    def test_single_snapshot_rejects_bad_format_without_second_snapshot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            flat, wheels = root / "one.txt", root / "wheels"
+            wheels.mkdir()
+            flat.write_text("demo-lib==1.0\n", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exc:
+                main(["check-wheelhouse", str(flat), "--wheelhouse", str(wheels), "--bad-format", "flat"])
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn("--bad-format requires a second snapshot", err.getvalue())
+
     def test_stdin_inventory(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -80,6 +133,21 @@ class WheelhouseInventoryTests(unittest.TestCase):
             report = json.loads(out.getvalue())
             self.assertTrue(any(entry["name"] == "idna" for entry in report["missing"]))
             self.assertGreater(len(report["missing"]), 1)
+
+    @unittest.skipUnless(__import__("sys").version_info >= (3, 11), "uv TOML support requires 3.11")
+    def test_single_uv_snapshot(self):
+        fixture = Path(__file__).parent / "fixtures"
+        with tempfile.TemporaryDirectory() as folder:
+            out = io.StringIO()
+            with patch("subprocess.Popen", side_effect=AssertionError("static command launched a subprocess")), \
+                 contextlib.redirect_stdout(out):
+                code = main(["check-wheelhouse", str(fixture / "good.uv.lock"),
+                             "--wheelhouse", folder, "--json"])
+            self.assertEqual(code, 1)
+            report = json.loads(out.getvalue())
+            self.assertGreater(len(report["required"]), 1)
+            self.assertEqual(len(report["missing"]), len(report["required"]))
+            self.assertTrue(all(entry["snapshots"] == ["good"] for entry in report["missing"]))
 
 
 @unittest.skipUnless(packaging and sys.version_info >= (3, 11), "uv integrity needs packaging and tomllib")
@@ -188,6 +256,19 @@ class WheelhouseIntegrityTests(unittest.TestCase):
                 main(args)
             self.assertEqual(exc.exception.code, 2)
             self.assertIn("requires two supported uv locks", err.getvalue())
+
+    def test_single_snapshot_rejects_verify_hashes(self):
+        self.make_lock(self.good, [(self.filename, b"expected")])
+        (self.wheels / self.filename).write_bytes(b"expected")
+        args = ["check-wheelhouse", str(self.good), "--wheelhouse", str(self.wheels), "--verify-hashes"]
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exc:
+            main(args)
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("requires two supported uv locks", err.getvalue())
+        with patch("subprocess.Popen", side_effect=AssertionError("static command launched a subprocess")), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(args[:-1] + ["--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["missing"], [])
 
     def test_missing_all_alternatives_and_text_return_code(self):
         for lock in (self.good, self.bad):

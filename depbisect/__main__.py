@@ -338,15 +338,22 @@ def _check_wheelhouse(parser, args, extra):
         parser.error("--wheelhouse must be a directory", _PATH)
     good_format = args.good_format or args.input_format
     bad_format = args.bad_format or args.input_format
-    if args.good == args.bad == "-":
-        parser.error("only one snapshot may come from stdin")
-    if ((args.good == "-" and good_format == "auto") or
-            (args.bad == "-" and bad_format == "auto")):
-        parser.error("stdin snapshots need an explicit flat or uv input format")
-    good, _ = _load_cli_snapshot(parser, args.good, good_format)
-    bad, _ = _load_cli_snapshot(parser, args.bad, bad_format)
-    validate_pair(good, bad)
-    report = inventory(good.pins, bad.pins, args.wheelhouse)
+    if args.bad is None:
+        if args.bad_format:
+            parser.error("--bad-format requires a second snapshot")
+        bad = None
+        good, _ = _load_cli_snapshot(parser, args.good, good_format)
+        report = inventory(good.pins, None, args.wheelhouse)
+    else:
+        if args.good == args.bad == "-":
+            parser.error("only one snapshot may come from stdin")
+        if ((args.good == "-" and good_format == "auto") or
+                (args.bad == "-" and bad_format == "auto")):
+            parser.error("stdin snapshots need an explicit flat or uv input format")
+        good, _ = _load_cli_snapshot(parser, args.good, good_format)
+        bad, _ = _load_cli_snapshot(parser, args.bad, bad_format)
+        validate_pair(good, bad)
+        report = inventory(good.pins, bad.pins, args.wheelhouse)
     if args.verify_hashes:
         report["integrity"] = verify_hashes(report, good, bad, args.wheelhouse)
         report["note"] = "Filename inventory with locked SHA-256 byte checks; see integrity for results."
@@ -519,7 +526,7 @@ def _run(argv):
                    help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
     p = sub.add_parser("check-wheelhouse", help="list required wheel filenames missing from a local wheelhouse")
     p.add_argument("good", help="known-good snapshot; use - for stdin")
-    p.add_argument("bad", help="known-bad snapshot; use - for stdin")
+    p.add_argument("bad", nargs="?", help="known-bad snapshot; omit to inventory one snapshot; use - for stdin")
     p.add_argument("--wheelhouse", type=Path, required=True)
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto")
     p.add_argument("--good-format", choices=INPUT_FORMATS)
