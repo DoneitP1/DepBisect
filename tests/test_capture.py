@@ -39,6 +39,33 @@ class CaptureTests(unittest.TestCase):
             path.write_text(out.getvalue(), encoding="utf-8")
             self.assertEqual(read_pins(path), {"alpha-beta": "2!1.0rc1", "zed-lib": "1.0.0+cpu"})
 
+    def test_exclude_omits_named_packages_with_normalized_spelling(self):
+        items = [self.distribution("one", "Pip", "24.0"),
+                 self.distribution("two", "setup_tools", "75.0"),
+                 self.distribution("three", "Wheel", "0.45"),
+                 self.distribution("four", "Alpha_Beta", "1")]
+        # Default capture is unchanged: bootstrap packages are not auto-excluded.
+        out = io.StringIO()
+        with patch.object(metadata, "distributions", return_value=items), contextlib.redirect_stdout(out):
+            self.assertEqual(main(["capture"]), 0)
+        self.assertEqual(out.getvalue(),
+                         "alpha-beta==1\npip==24.0\nsetup-tools==75.0\nwheel==0.45\n")
+        # Mixed spelling and case, a repeated exclusion, and an absent name.
+        out = io.StringIO()
+        with patch.object(metadata, "distributions", return_value=items), contextlib.redirect_stdout(out):
+            self.assertEqual(main(["capture", "--exclude", "PIP", "--exclude", "pip",
+                                   "--exclude", "Setup.Tools", "--exclude", "not-installed"]), 0)
+        self.assertEqual(out.getvalue(), "alpha-beta==1\nwheel==0.45\n")
+
+    def test_invalid_exclude_name_is_rejected_before_capture(self):
+        with patch.object(metadata, "distributions") as discover, \
+                contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            main(["capture", "--exclude", "bad name"])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(out.getvalue(), "")
+        discover.assert_not_called()
+
     def test_bad_metadata_never_writes_a_partial_snapshot(self):
         good = self.distribution("good", "Alpha-Beta", "1")
         for index, (name, version, message) in enumerate([

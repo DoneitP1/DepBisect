@@ -55,6 +55,50 @@ class WheelhouseInventoryTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(main(base), 0)
 
+    def test_opt_in_unused_wheels_distinguish_ignored_and_stay_read_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            good, bad, wheels = root / "good.txt", root / "bad.txt", root / "wheels"
+            good.write_text("demo-lib==1.0\n")
+            bad.write_text("demo_lib==2.0\n")
+            wheels.mkdir()
+            required = ("demo_lib-1.0-py3-none-any.whl", "demo_lib-2.0-py3-none-any.whl")
+            unused = ("stale_z-1.0-py3-none-any.whl", "stale_a-9.0-py3-none-any.whl")
+            for filename in required:
+                (wheels / filename).touch()
+            for filename, data in zip(unused, (b"stale z bytes", b"stale a bytes")):
+                (wheels / filename).write_bytes(data)
+            invalid = "not-a-wheel.whl"
+            (wheels / invalid).touch()
+            (wheels / "fake-1.0-py3-none-any.whl").mkdir()
+            base = ["check-wheelhouse", str(good), str(bad), "--wheelhouse", str(wheels), "--json"]
+            with patch("depbisect.__main__.Runner"), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(base), 0)
+            baseline = json.loads(out.getvalue())
+            self.assertEqual(set(baseline),
+                             {"note", "required", "missing", "ignored_wheel_filenames"})
+            self.assertNotIn("unused_wheel_filenames", baseline)
+            with patch("depbisect.__main__.Runner"), \
+                 patch("os.unlink", side_effect=AssertionError("unused wheel removed")), \
+                 patch("os.remove", side_effect=AssertionError("unused wheel removed")), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(base + ["--report-unused"]), 0)
+            report = json.loads(out.getvalue())
+            self.assertEqual(report["required"], baseline["required"])
+            self.assertEqual(report["missing"], [])
+            self.assertEqual(report["ignored_wheel_filenames"], baseline["ignored_wheel_filenames"])
+            self.assertEqual(report["unused_wheel_filenames"], sorted(unused))
+            for filename, data in zip(unused, (b"stale z bytes", b"stale a bytes")):
+                self.assertEqual((wheels / filename).read_bytes(), data)
+            self.assertTrue((wheels / invalid).is_file())
+            with patch("depbisect.__main__.Runner"), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(base[:-1] + ["--report-unused"]), 0)
+            text = out.getvalue()
+            self.assertIn("Unused wheel filenames: 2", text)
+            for filename in unused:
+                self.assertIn(filename, text)
+            self.assertNotIn(invalid, text)
+
     def test_stdin_inventory(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

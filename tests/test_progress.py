@@ -12,7 +12,7 @@ from depbisect.runner import ProbeResult
 
 
 class ProgressTests(unittest.TestCase):
-    def run_bisect(self, *options):
+    def run_bisect(self, *options, observations=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             good, bad = root / "good.txt", root / "bad.txt"
@@ -23,6 +23,8 @@ class ProgressTests(unittest.TestCase):
 
             def probe(changes):
                 starts.append(stderr.getvalue().splitlines())
+                if observations is not None:
+                    return observations[len(starts) - 1]
                 if len(changes) == 2:
                     return ProbeResult(Outcome.FAIL, "test exit 1", "test", "test_failed",
                                        {"setup": 0.125, "test": 0.25})
@@ -49,6 +51,7 @@ class ProgressTests(unittest.TestCase):
         # A probe that returns a plain pair has no phase times.
         self.assertEqual([t["phase_seconds"] for t in report["trials"]],
                          [{}, {"setup": 0.125, "test": 0.25}, {}, {}])
+        self.assertEqual(report["summary"]["total_phase_seconds"], {"setup": 0.125, "test": 0.25})
         self.assertEqual(len(starts), 4)
         expected = []
         for i, size in enumerate((0, 2, 1, 1), 1):
@@ -73,3 +76,27 @@ class ProgressTests(unittest.TestCase):
         enabled, _, _ = self.run_bisect("--progress")
         self.assertEqual(lines, [])
         self.assertEqual(default, enabled)
+
+    def test_phase_totals_count_repeats_but_not_skipped_candidates(self):
+        passed = ProbeResult(Outcome.PASS, "test exit 0", "test", "test_passed",
+                             {"setup": 0.125, "dependency_check": 0.0, "test": 0.0625})
+        failed = ProbeResult(Outcome.FAIL, "test exit 1", "test", "test_failed",
+                             {"setup": 0.25, "install": 0.125, "dependency_check": 0.0, "test": 0.25})
+        report, _, _ = self.run_bisect("--repeats", "2", "--budget", "5",
+                                       observations=[passed, passed, failed, failed])
+        self.assertEqual(report["summary"]["probes"], 4)
+        self.assertEqual(report["summary"]["total_probe_seconds"], 2.5)
+        self.assertEqual(report["summary"]["total_phase_seconds"],
+                         {"setup": 0.75, "install": 0.25, "dependency_check": 0.0, "test": 0.625})
+
+    def test_phase_totals_stop_at_timed_out_phase(self):
+        timeout = ProbeResult(Outcome.UNKNOWN, "install timed out", "install", "install_timeout",
+                              {"setup": 0.0625, "install": 0.125})
+        report, _, _ = self.run_bisect(observations=[timeout])
+        self.assertEqual(report["summary"]["total_phase_seconds"], {"setup": 0.0625, "install": 0.125})
+        self.assertEqual(report["summary"]["total_probe_seconds"], 0.25)
+
+    def test_phase_totals_are_empty_when_no_repeat_group_fits(self):
+        report, _, _ = self.run_bisect("--repeats", "3", "--budget", "2", observations=[])
+        self.assertEqual(report["summary"]["probes"], 0)
+        self.assertEqual(report["summary"]["total_phase_seconds"], {})

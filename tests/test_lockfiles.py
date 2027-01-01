@@ -18,6 +18,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 GOOD = FIXTURES / "good.uv.lock"
 BAD = FIXTURES / "bad.uv.lock"
 ROOT = Path(__file__).resolve().parents[1]
+CERTIFI_WHEEL_HASH = "f6c12493cfb1b06ba2ff328595af9350c65d6644968e5d3a2ffd78699af217a5"
 
 
 class SnapshotProvenance(unittest.TestCase):
@@ -220,6 +221,49 @@ class UvLockTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     self.parse_mutated(self.good_text.replace(old, new, 2 if old == "sha256:" else 1))
 
+    def test_identical_repeated_wheel_records_collapse(self):
+        block = self.certifi_wheels_block()
+        record = block[len("wheels = [\n"):-len("]\n")]
+        repeated = self.good_text.replace(block, "wheels = [\n" + record + record + "]\n", 1)
+        snapshot = self.parse_mutated(repeated)
+        self.assertEqual(snapshot, read_snapshot(GOOD))
+        self.assertEqual(
+            snapshot.wheel_hashes["certifi"],
+            (("certifi-2025.8.3-py3-none-any.whl", CERTIFI_WHEEL_HASH),),
+        )
+
+    def test_conflicting_hashes_for_one_artifact_are_rejected(self):
+        block = self.certifi_wheels_block()
+        record = block[len("wheels = [\n"):-len("]\n")]
+        # Same artifact filename, different digest: the lock authorizes no single artifact.
+        conflicting = self.good_text.replace(
+            block,
+            "wheels = [\n" + record + record.replace("sha256:" + CERTIFI_WHEEL_HASH, "sha256:" + "0" * 64) + "]\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "conflicting hashes for wheel"):
+            self.parse_mutated(conflicting)
+
+    def test_distinct_wheel_alternatives_are_retained(self):
+        block = self.certifi_wheels_block()
+        record = block[len("wheels = [\n"):-len("]\n")]
+        alternative = record.replace(
+            "certifi-2025.8.3-py3-none-any.whl", "certifi-2025.8.3-py2.py3-none-any.whl"
+        ).replace("sha256:" + CERTIFI_WHEEL_HASH, "sha256:" + "1" * 64)
+        both = self.good_text.replace(block, "wheels = [\n" + record + alternative + "]\n", 1)
+        snapshot = self.parse_mutated(both)
+        self.assertEqual(
+            snapshot.wheel_hashes["certifi"],
+            (
+                ("certifi-2025.8.3-py3-none-any.whl", CERTIFI_WHEEL_HASH),
+                ("certifi-2025.8.3-py2.py3-none-any.whl", "1" * 64),
+            ),
+        )
+
+    def certifi_wheels_block(self):
+        start = self.good_text.index("wheels = [", self.good_text.index('name = "certifi"'))
+        return self.good_text[start:self.good_text.index("\n]\n", start) + 3]
+
     def test_virtual_root_metadata_names_agree(self):
         original = read_snapshot(GOOD)
         # Case-normalization and missing metadata remain supported.
@@ -398,6 +442,91 @@ wheels = [{{ {valid_wheel} }}]
         )
         with self.assertRaisesRegex(ValueError, "duplicate dependencies"):
             self.parse_mutated(dup_dep)
+
+    def test_requires_python_bound_order_normalization_and_boundaries(self):
+        variants = (
+            ">=3.11,<3.14",
+            "<3.14,>=3.11",
+            " < 3.14 , >= 3.11 ",
+            " >= 3.11.0 , < 3.14.0 ",
+            "\t<3.14.0,  >= 3.11 ",
+        )
+        snapshots = [
+            self.parse_mutated(self.good_text.replace('requires-python = ">=3.11"', f'requires-python = "{spec}"', 1))
+            for spec in variants
+        ]
+        forward = snapshots[0]
+        self.assertEqual(forward.requires_python, ">=3.11.0,<3.14.0")
+        self.assertEqual(forward.lower_python, (3, 11, 0))
+        self.assertEqual(forward.upper_python, (3, 14, 0))
+        for spec, snap in zip(variants, snapshots):
+            with self.subTest(spec=spec):
+                self.assertEqual(snap, forward)
+                validate_pair(forward, snap, executing=True, python_info=(3, 11, 0, "final"))
+                for accepted in ((3, 11, 0, "final"), (3, 12, 5, "final"), (3, 13, 9, "final")):
+                    lockfiles.validate_snapshot(snap, python_info=accepted)
+                for rejected in (
+                    (3, 10, 9, "final"),
+                    (3, 11, 0, "candidate"),
+                    (3, 14, 0, "final"),
+                    (3, 15, 0, "final"),
+                ):
+                    with self.assertRaisesRegex(ValueError, "does not satisfy uv lock range"):
+                        lockfiles.validate_snapshot(snap, python_info=rejected)
+
+        patch_forward = self.parse_mutated(
+            self.good_text.replace('requires-python = ">=3.11"', 'requires-python = ">=3.11.2,<3.14.1"', 1)
+        )
+        patch_reversed = self.parse_mutated(
+            self.good_text.replace('requires-python = ">=3.11"', 'requires-python = " < 3.14.1 , >= 3.11.2 "', 1)
+        )
+        self.assertEqual(patch_reversed, patch_forward)
+        self.assertEqual(patch_reversed.requires_python, ">=3.11.2,<3.14.1")
+        for snap in (patch_forward, patch_reversed):
+            lockfiles.validate_snapshot(snap, python_info=(3, 11, 2, "final"))
+            lockfiles.validate_snapshot(snap, python_info=(3, 14, 0, "final"))
+            for rejected in ((3, 11, 1, "final"), (3, 14, 1, "final")):
+                with self.assertRaisesRegex(ValueError, "does not satisfy uv lock range"):
+                    lockfiles.validate_snapshot(snap, python_info=rejected)
+
+    def test_requires_python_rejects_duplicate_contradictory_and_unsupported_bounds(self):
+        cases = [
+            (">=3.11,>=3.12", "duplicate"),
+            (">=3.11,>=3.11", "duplicate"),
+            ("<3.14,<3.15", "duplicate"),
+            (">=3.11,<3.14,<3.15", "duplicate"),
+            ("<3.14,>=3.11,<3.15", "duplicate"),
+            ("<3.14,>=3.11,>=3.12", "duplicate"),
+            (">=3.14,<3.11", "empty"),
+            ("<3.11,>=3.14", "empty"),
+            (">=3.11,<3.11", "empty"),
+            ("<3.11,>=3.11", "empty"),
+            ("<3.11.0,>=3.11", "empty"),
+            ("<3.11.2,>=3.11.2", "empty"),
+            ("<3.14", "requires-python"),
+            ("", "requires-python"),
+            ("   ", "requires-python"),
+            ("^3.11", "requires-python"),
+            ("~=3.11", "requires-python"),
+            ("==3.11", "requires-python"),
+            ("==3.11.*", "requires-python"),
+            (">3.11,<3.14", "requires-python"),
+            (">=3.11,<=3.14", "requires-python"),
+            (">=3.11,!=3.12.0", "requires-python"),
+            ("<3.14,!=3.12,>=3.11", "requires-python"),
+            (">=3.11,", "requires-python"),
+            (",>=3.11", "requires-python"),
+            (">=3.11,,<3.14", "requires-python"),
+            (">=3", "requires-python"),
+            (">=3.11.0.1", "requires-python"),
+            (">=3.11a1", "requires-python"),
+            (">=3.11 <3.14", "requires-python"),
+        ]
+        for spec, message in cases:
+            with self.subTest(spec=spec):
+                mutated = self.good_text.replace('requires-python = ">=3.11"', f'requires-python = "{spec}"', 1)
+                with self.assertRaisesRegex(ValueError, message):
+                    self.parse_mutated(mutated)
 
 
 if __name__ == "__main__":

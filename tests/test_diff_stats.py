@@ -245,6 +245,13 @@ class DiffStats(unittest.TestCase):
             self.assertEqual(error["exit_code"], 2)
             runner.assert_not_called()
 
+    def test_stats_cannot_be_combined_with_edges(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+            self.compare((".txt", "lib==1\n"), (".txt", "lib==2\n"), "--stats", "--edges")
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--stats cannot be combined with --edges", stderr.getvalue())
+
     def test_diff_stats_helper_matches_change_objects(self):
         from depbisect.core import Change, diff
         changes = diff({"gone": "1", "same": "1", "upgrade": "1"},
