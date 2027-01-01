@@ -19,6 +19,7 @@ from .lockfiles import (
 )
 from .runner import ExitCodePolicy, ProbeResult, Runner, inspect_python
 from .summary import summarize
+from .verify import verify_inputs
 from .reports import REPORT_VERSION, envelope
 
 # Categories in --json-errors output. They are part of the interface, so don't rename them.
@@ -341,6 +342,26 @@ def _validate_one(parser, args, extra):
     return 0
 
 
+def _verify_report(parser, args, extra):
+    if extra:
+        parser.error("unexpected test arguments")
+    result = verify_inputs(args.report, args.good, args.bad)
+    matched = all(entry["match"] for entry in result.values())
+    if args.json:
+        print(json.dumps({"status": "MATCH" if matched else "MISMATCH", "inputs": result}, indent=2))
+    else:
+        for side, entry in result.items():
+            print(f"{side}: {'MATCH' if entry['match'] else 'MISMATCH'}")
+            if not entry["match"]:
+                print(f"  recorded {entry['recorded_sha256']}")
+                print(f"  actual   {entry['actual_sha256']}")
+            if entry["matches_other_input"]:
+                print(f"  This file matches the recorded {'bad' if side == 'good' else 'good'} hash.")
+        if not matched:
+            print("A mismatch means the bytes differ. It doesn't show whether the pins differ.")
+    return 0 if matched else 1
+
+
 def _check_wheelhouse(parser, args, extra):
     from .wheelhouse import inventory, verify_hashes
 
@@ -459,6 +480,11 @@ def _run(argv):
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("summarize", help="format a saved bisect report as Markdown")
     p.add_argument("report", type=Path, help="JSON file from bisect --json (plain or versioned)")
+    p = sub.add_parser("verify-report", help="compare local snapshots with the hashes in a saved bisect report")
+    p.add_argument("report", type=Path, help="JSON file from bisect --json (plain or versioned)")
+    p.add_argument("good", type=Path, help="local file to compare with the recorded known-good hash")
+    p.add_argument("bad", type=Path, help="local file to compare with the recorded known-bad hash")
+    p.add_argument("--json", action="store_true")
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
         p.add_argument("good", help="known-good flat pins or .lock (uv) snapshot; use - for stdin")
@@ -577,6 +603,8 @@ def _run(argv):
             return _check_wheelhouse(parser, args, extra)
         if args.mode == "validate":
             return _validate_one(parser, args, extra)
+        if args.mode == "verify-report":
+            return _verify_report(parser, args, extra)
         if args.mode == "export-pins":
             if extra:
                 parser.error("unexpected test arguments")

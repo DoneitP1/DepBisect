@@ -686,6 +686,25 @@ only the saved report and never runs tests or posts the result.
 A successful summary exits 0 for every bisect status. Unreadable files and
 invalid reports exit 2.
 
+### Verify the snapshots behind a saved report
+
+Check whether two local files are the snapshots recorded in a saved bisect
+report:
+
+```bash
+python -m depbisect verify-report report.json good.txt bad.txt
+```
+
+The command compares the SHA-256 of each file's bytes with
+`inputs.good_sha256` and `inputs.bad_sha256`, and points out swapped files.
+Add `--json` for the recorded and actual hashes. It doesn't parse or run the
+snapshots, use the network or change any file.
+
+Exit 0 means both files match, 1 means at least one doesn't, and 2 means an
+unreadable file or a missing or invalid hash in the report. A mismatch only
+means that the bytes differ: a comment or line ending is enough, so it doesn't
+show that the pins are different.
+
 ## Safety
 
 Only run **trusted test code and wheels**. This CLI requires `--execute`
