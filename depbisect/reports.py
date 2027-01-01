@@ -11,17 +11,11 @@ _DIFF_STAT_KEYS = (
 )
 
 
-def _valid_payload(mode, payload):
-    if mode == "diff":
-        # Default diff JSON is a list of changes. --stats uses a counts object.
-        return isinstance(payload, (list, dict))
-    return isinstance(payload, dict)
-
-
 def envelope(mode, payload, *, version=REPORT_VERSION):
     if mode not in _REPORT_MODES or type(version) is not int or version != REPORT_VERSION:
         raise ValueError("unsupported report mode or version")
-    if not _valid_payload(mode, payload):
+    expected = list if mode == "diff" else dict
+    if not isinstance(payload, expected):
         raise ValueError("invalid report payload")
     return {"schema_version": version, "mode": mode, "report": payload}
 
@@ -35,7 +29,7 @@ def unwrap(payload, *, mode):
     if payload.get("mode") != mode or "report" not in payload:
         raise ValueError("unexpected report mode or missing payload")
     result = payload["report"]
-    if not _valid_payload(mode, result):
+    if not isinstance(result, list if mode == "diff" else dict):
         raise ValueError("invalid report payload")
     return result
 

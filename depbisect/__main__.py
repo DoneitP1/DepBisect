@@ -544,6 +544,8 @@ def _run(argv):
     args = parser.parse_args(argv)
     if getattr(args, "report_version", None) is not None and not args.json:
         parser.error("--report-version requires --json")
+    if getattr(args, "stats", False) and getattr(args, "report_version", None) is not None:
+        parser.error("--stats cannot be combined with --report-version")
     if args.mode == "capture":
         if extra:
             parser.error("unexpected arguments after --")

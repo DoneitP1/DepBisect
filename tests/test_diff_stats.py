@@ -212,21 +212,38 @@ class DiffStats(unittest.TestCase):
         expected = {**ZERO_STATS, "additions": 1, "total": 1}
         self.assertEqual(self.stats_json(good, bad, "--detailed"), expected)
 
-    def test_versioned_json_wraps_stats_payload(self):
-        good = (".txt", "lib==1\n")
-        bad = (".txt", "lib==2\n")
-        wrapped = json.loads(self.compare(good, bad, "--stats", "--json", "--report-version", "1"))
-        self.assertEqual(wrapped, {
-            "schema_version": 1,
-            "mode": "diff",
-            "report": {
-                "additions": 0,
-                "removals": 0,
-                "version_changes": 1,
-                "role_only_changes": 0,
-                "total": 1,
-            },
-        })
+    def test_stats_cannot_be_combined_with_report_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            good = Path(directory) / "good.txt"
+            bad = Path(directory) / "bad.txt"
+            good.write_text("lib==1\n", encoding="utf-8")
+            bad.write_text("lib==2\n", encoding="utf-8")
+            args = ["diff", str(good), str(bad), "--stats", "--json", "--report-version", "1"]
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                patch("depbisect.__main__.Runner") as runner,
+                contextlib.redirect_stdout(stdout),
+                contextlib.redirect_stderr(stderr),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                main(args)
+            self.assertEqual(raised.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertIn("--stats cannot be combined with --report-version", stderr.getvalue())
+            runner.assert_not_called()
+            stdout = io.StringIO()
+            with (
+                patch("depbisect.__main__.Runner") as runner,
+                contextlib.redirect_stdout(stdout),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                main([*args, "--json-errors"])
+            self.assertEqual(raised.exception.code, 2)
+            error = json.loads(stdout.getvalue())["error"]
+            self.assertEqual(error["category"], "usage")
+            self.assertEqual(error["message"], "--stats cannot be combined with --report-version")
+            self.assertEqual(error["exit_code"], 2)
+            runner.assert_not_called()
 
     def test_diff_stats_helper_matches_change_objects(self):
         from depbisect.core import Change, diff
