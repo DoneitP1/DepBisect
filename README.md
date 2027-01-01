@@ -707,6 +707,18 @@ OS, Python version and reproducible steps so they can be fixed separately.
 Next steps include environment-aware lock resolution, stronger artifact hash
 verification, repeat/flakiness detection, resumable caches and container execution.
 
+### Core benchmarks
+
+Run `python -m demo.benchmark_core` from the checkout for a reproducible,
+offline benchmark of the reducer without creating environments or running
+subprocesses. It uses synthetic snapshots of 16, 64 and 256 changes, a sparse
+two-package interaction and a dense size-threshold failure, with tight and
+ample probe budgets. Each case prints the actual probe count, result status,
+candidate size and median reducer overhead over five runs (total elapsed
+search time minus recorded callback durations). The script checks that the
+probe trace is deterministic, contains no duplicates, stays within budget
+and supports any claimed minimality. Timing is descriptive, not a CI gate.
+
 ### Runtime context in bisect reports
 
 `bisect --json` includes a `runtime` object alongside `inputs`. Compare
