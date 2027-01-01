@@ -13,6 +13,7 @@ from .compare import compare_reports
 from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
 from .lockfiles import (
     INPUT_FORMATS,
+    STATIC_INPUT_FORMATS,
     _decode_snapshot,
     read_snapshot_with_hash,
     validate_pair,
@@ -53,7 +54,7 @@ def _load_cli_snapshot(parser, argument, input_format):
     # Keep the spelling of the CLI argument until this point: './-' is a file.
     if argument == "-":
         if input_format == "auto":
-            parser.error("stdin snapshots need an explicit flat or uv input format")
+            parser.error("stdin snapshots need an explicit input format")
         stream = getattr(sys.stdin, "buffer", None)
         if stream is None:
             parser.error("standard input is unavailable", _PATH)
@@ -452,7 +453,7 @@ def _check_wheelhouse(parser, args, extra):
         parser.error("only one snapshot may come from stdin")
     if ((args.good == "-" and good_format == "auto") or
             (args.bad == "-" and bad_format == "auto")):
-        parser.error("stdin snapshots need an explicit flat or uv input format")
+        parser.error("stdin snapshots need an explicit input format")
     good, _ = _load_cli_snapshot(parser, args.good, good_format)
     bad, _ = _load_cli_snapshot(parser, args.bad, bad_format)
     validate_pair(good, bad)
@@ -605,25 +606,26 @@ def _run(argv):
     p.add_argument("--json", action="store_true")
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
-        p.add_argument("good", help="known-good flat pins or .lock (uv) snapshot; use - for stdin")
-        p.add_argument("bad", help="known-bad flat pins or .lock (uv) snapshot; use - for stdin")
+        p.add_argument("good", help="known-good snapshot; use - for stdin")
+        p.add_argument("bad", help="known-bad snapshot; use - for stdin")
         if name == "diff":
             p.add_argument("--pep440", action="store_true",
                            help="compare versions using PEP 440 equivalence (requires packaging)")
-        p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
+        formats = STATIC_INPUT_FORMATS if name == "diff" else INPUT_FORMATS
+        p.add_argument("--input-format", choices=formats, default="auto",
                        help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
         _add_json_errors(p)
         _report_options(p, save=name == "bisect")
         if name == "diff":
-            p.add_argument("--good-format", choices=INPUT_FORMATS,
+            p.add_argument("--good-format", choices=STATIC_INPUT_FORMATS,
                            help="override --input-format for the known-good snapshot")
-            p.add_argument("--bad-format", choices=INPUT_FORMATS,
+            p.add_argument("--bad-format", choices=STATIC_INPUT_FORMATS,
                            help="override --input-format for the known-bad snapshot")
             p.add_argument("--edges", action="store_true",
                            help="compare parent-child relationships between two uv locks")
             p.add_argument("--detailed", action="store_true",
-                           help="show dependency roles on each side (unknown for flat pins)")
+                           help="show dependency roles on each side (unknown for flat pins and pylock)")
             p.add_argument("--fail-on-changes", action="store_true",
                            help="exit 1 if differences are found (0 identical, 2 invalid input)")
         if name == "bisect":
@@ -656,8 +658,9 @@ def _run(argv):
             _add_exit_options(p)
             p.add_argument("--test", nargs="+", required=True,
                            help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
-    p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
-    p.add_argument("snapshot", help="uv lock to read, regardless of filename; use - for stdin")
+    p = sub.add_parser("export-pins", help="convert a supported lock to flat pins without running probes")
+    p.add_argument("snapshot", help="lock to read, regardless of filename; use - for stdin")
+    p.add_argument("--input-format", choices=("uv", "pylock"), default="uv", help="lock format (default: uv)")
     p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
     _add_json_errors(p)
     p = sub.add_parser("normalize", help="write flat pins sorted by canonical name without running probes")
@@ -697,9 +700,9 @@ def _run(argv):
     p.add_argument("--wheelhouse", type=Path, required=True)
     p.add_argument("--check-tags", action="store_true",
                    help="require a wheel with compatible filename tags for the running Python")
-    p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto")
-    p.add_argument("--good-format", choices=INPUT_FORMATS)
-    p.add_argument("--bad-format", choices=INPUT_FORMATS)
+    p.add_argument("--input-format", choices=STATIC_INPUT_FORMATS, default="auto")
+    p.add_argument("--good-format", choices=STATIC_INPUT_FORMATS)
+    p.add_argument("--bad-format", choices=STATIC_INPUT_FORMATS)
     p.add_argument("--verify-hashes", action="store_true",
                    help="verify local wheel bytes against SHA-256 in two supported uv locks")
     p.add_argument("--report-unused", "--report-unused-wheels", dest="report_unused",
@@ -708,8 +711,8 @@ def _run(argv):
     p.add_argument("--json", action="store_true")
     _add_json_errors(p)
     p = sub.add_parser("validate", help="check one snapshot without executing anything")
-    p.add_argument("snapshot", help="flat pins or uv snapshot to check; use - for stdin")
-    p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
+    p.add_argument("snapshot", help="snapshot to check; use - for stdin")
+    p.add_argument("--input-format", choices=STATIC_INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
     _add_json_errors(p)
@@ -751,7 +754,7 @@ def _run(argv):
         if args.mode == "export-pins":
             if extra:
                 parser.error("unexpected test arguments")
-            snapshot, _ = _load_cli_snapshot(parser, args.snapshot, "uv")
+            snapshot, _ = _load_cli_snapshot(parser, args.snapshot, args.input_format)
             digest = _write_pins(args.output, snapshot.pins)
             print(f"Exported {len(snapshot.pins)} pins to {args.output}")
             print(f"Snapshot SHA-256: {digest}")
@@ -788,7 +791,7 @@ def _run(argv):
             parser.error("only one snapshot may come from stdin")
         # Reject ambiguous streams before waiting for EOF, whichever side is piped.
         if (args.good == "-" and good_format == "auto") or (args.bad == "-" and bad_format == "auto"):
-            parser.error("stdin snapshots need an explicit flat or uv input format")
+            parser.error("stdin snapshots need an explicit input format")
         good_snapshot, good_sha256 = _load_cli_snapshot(parser, args.good, good_format)
         bad_snapshot, bad_sha256 = _load_cli_snapshot(parser, args.bad, bad_format)
         if args.mode == "diff":
