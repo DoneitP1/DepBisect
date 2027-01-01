@@ -2,6 +2,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -96,6 +97,29 @@ class SnapshotFormats(unittest.TestCase):
             self.assertEqual(read_snapshot(path, input_format="auto"), expected)
             with self.assertRaisesRegex(ValueError, "input format"):
                 read_snapshot(path, input_format="unknown")
+
+    def test_snapshot_inputs_must_be_regular_files_but_regular_symlinks_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            regular = root / "requirements.txt"
+            regular.write_text("idna==3.10\n", encoding="utf-8")
+            self.assertEqual(read_snapshot(regular), Snapshot({"idna": "3.10"}, "flat"))
+
+            with self.assertRaisesRegex(ValueError, "must be a regular file"):
+                read_snapshot(root, input_format="flat")
+
+            if hasattr(os, "mkfifo"):
+                fifo = root / "snapshot-pipe"
+                os.mkfifo(fifo)
+                with self.assertRaisesRegex(ValueError, "must be a regular file"):
+                    read_snapshot(fifo, input_format="flat")
+
+            link = root / "requirements-link.txt"
+            try:
+                link.symlink_to(regular)
+            except OSError:
+                return
+            self.assertEqual(read_snapshot(link), Snapshot({"idna": "3.10"}, "flat"))
 
     def test_cli_explicit_flat_diff(self):
         with tempfile.TemporaryDirectory() as directory:
