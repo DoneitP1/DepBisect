@@ -659,6 +659,84 @@ only the saved report and never runs tests or posts the result.
 A successful summary exits 0 for every bisect status. Unreadable files and
 invalid reports exit 2.
 
+## Offline CI recipe
+
+This recipe takes the bundled synthetic snapshots through inventory, a diff
+gate, report artifacts and a replay. It needs no credentials, package index or
+real target. Run it with `sh` or `bash` from a checkout of this repository.
+The inventory step needs `packaging` (`depbisect-cli[pep440]`), so install it
+when you build the CI image, before the job goes offline.
+
+Create the synthetic wheels and a new artifact directory:
+
+```sh
+set -eu
+export PIP_NO_INDEX=1
+python demo/make_wheels.py
+mkdir depbisect-artifacts
+```
+
+Check the inputs and apply the diff gate. These static commands read local
+files only: they run no tests, create no environment and launch no subprocess.
+The demo snapshots differ, so the diff exits 1. The recipe accepts that and
+stops on exit 2.
+
+<!-- ci-static -->
+```sh
+python -m depbisect validate demo/good.txt
+python -m depbisect validate demo/bad.txt
+python -m depbisect check-wheelhouse demo/good.txt demo/bad.txt --wheelhouse demo/wheelhouse
+gate=0
+python -m depbisect diff demo/good.txt demo/bad.txt --fail-on-changes --json --report-version 1 > depbisect-artifacts/diff.json || gate=$?
+test "$gate" -le 1
+```
+
+Isolate the failing change. **This step executes code** from the project and
+wheelhouse, so it needs `--execute`.
+
+```sh
+python -m depbisect bisect demo/good.txt demo/bad.txt --project demo/project --wheelhouse demo/wheelhouse --execute --json --report-version 1 --save-report depbisect-artifacts/bisect.json --write-candidate depbisect-artifacts/failing.txt --test python test_regression.py
+```
+
+Summarize the saved report. This is also a static command.
+
+<!-- ci-static -->
+```sh
+python -m depbisect summarize depbisect-artifacts/bisect.json > depbisect-artifacts/summary.md
+```
+
+Replay the exported snapshot once. **This step executes code** too. The demo is
+expected to reproduce the failure, so only exit 1 is accepted.
+
+```sh
+replay=0
+python -m depbisect probe depbisect-artifacts/failing.txt --project demo/project --wheelhouse demo/wheelhouse --execute --json --report-version 1 --save-report depbisect-artifacts/replay.json --test python test_regression.py || replay=$?
+test "$replay" -eq 1
+```
+
+Keep `depbisect-artifacts/` with your CI system's artifact step. Use a new
+directory for each run, because `--save-report` and `--write-candidate` never
+overwrite files.
+
+| Command | Exit 0 | Exit 1 | Exit 2 |
+| --- | --- | --- | --- |
+| `validate` | valid snapshot | not used | invalid input or usage error |
+| `check-wheelhouse` | every pin has a matching filename | filenames are missing | invalid input or usage error |
+| `diff --fail-on-changes` | no differences | differences | invalid input or usage error |
+| `bisect` | FOUND | not used | any other status, or usage error |
+| `summarize` | summary printed, whatever the bisect status | not used | unreadable or invalid report |
+| `probe` | PASS | FAIL | UNKNOWN or usage error |
+
+**UNKNOWN is not a pass or a failure.** Installation errors, dependency
+conflicts, timeouts and unmapped test exit codes give no evidence about a
+regression. Keep the report, read its reason codes and fail the job. A
+successful `summarize` does not mean that the bisect succeeded.
+
+**Filename presence is all `check-wheelhouse` checks.** It does not open the
+wheels, so a corrupt, tampered or incompatible file can pass the inventory and
+then fail to install. Use a trusted wheelhouse built for the target
+interpreter and platform.
+
 ## Safety
 
 Only run **trusted test code and wheels**. This CLI requires `--execute`
