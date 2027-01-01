@@ -83,6 +83,13 @@ def _exit_policy(args):
 def _next_step(result, *, scoped=False, time_exhausted=False):
     if time_exhausted and result.status in ("PARTIAL", "BASELINE_NOT_PASSING", "REGRESSION_NOT_REPRODUCED"):
         return "Search stopped at the time budget; increase --time-budget or lower --repeats. Inspect any UNKNOWN trials."
+    if result.masked_scan and result.status == "REGRESSION_NOT_REPRODUCED":
+        scan = result.masked_scan
+        if scan.stop_reason == "BUDGET_EXHAUSTED":
+            return "Some subsets were not tested. Increase --budget or lower --repeats."
+        if scan.unknown:
+            return "Inspect UNKNOWN subsets before concluding that all combinations passed."
+        return "Every tested combination of the selected changes passed. Check the test and scope."
     if scoped and result.status == "REGRESSION_NOT_REPRODUCED":
         if result.boundary_evidence == "NOT_ATTEMPTED":
             return "The selected changes were not attempted. Increase --budget or lower --repeats."
@@ -526,8 +533,11 @@ def _run(argv):
             p.add_argument("--budget", type=int, default=64)
             p.add_argument("--time-budget", type=float, metavar="SECONDS",
                            help="total monotonic search time allowance; subprocess timeouts are capped by time remaining")
-            p.add_argument("--find-disjoint", action="store_true",
-                           help="search residual changes for additional failing groups under the same budgets")
+            search = p.add_mutually_exclusive_group()
+            search.add_argument("--scan-masked", action="store_true",
+                                help="test proper subsets when the selected update passes, within the same budgets")
+            search.add_argument("--find-disjoint", action="store_true",
+                                help="search residual changes for additional failing groups under the same budgets")
             p.add_argument("--repeats", type=int, default=1,
                            help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
             p.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
@@ -684,9 +694,11 @@ def _run(argv):
             runner.deadline = deadline
         probe = _with_progress(runner, args.budget, deadline) if args.progress else runner
         result = isolate(changes, probe, args.budget, repeats=args.repeats,
-                         find_disjoint=args.find_disjoint, **deadline_options)
+                         find_disjoint=args.find_disjoint, scan_masked=args.scan_masked, **deadline_options)
         time_exhausted = deadline is not None and deadline.remaining() <= 0
         report = asdict(result)
+        if result.masked_scan is None:
+            report.pop("masked_scan")
         if not args.find_disjoint:
             report.pop("disjoint_search", None)
         else:
@@ -772,6 +784,10 @@ def _run(argv):
                 print(f"Search time: {report['summary']['search_elapsed_seconds']:.2f}s / {args.time_budget:g}s ({state})")
             if result.boundary_evidence:
                 print(f"Boundary evidence: {result.boundary_evidence}")
+            if result.masked_scan:
+                scan = result.masked_scan
+                print(f"Masked scan: selected update passed | subsets attempted: {scan.attempted}"
+                      f" | UNKNOWN: {scan.unknown} | {scan.stop_reason}")
             print(
                 "Outcomes: " + ", ".join(f"{outcome}={count}" for outcome, count in report["summary"]["outcomes"].items())
             )

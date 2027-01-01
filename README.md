@@ -371,6 +371,40 @@ Groups skipped for lack of budget have no entry in `repeated_candidates`.
 This is a consistency check, not statistical proof that a test is stable.
 The single-snapshot `probe` command still runs exactly once.
 
+### Find failures hidden by a passing update
+
+Suppose upgrading A and B together breaks the test, but upgrading C as
+well fixes it. The baseline and the full update both pass. By default
+DepBisect stops there with `REGRESSION_NOT_REPRODUCED`. To explore
+intermediate upgrades, opt in with:
+
+```bash
+python -m depbisect bisect good.txt bad.txt --project ./my-test-project --wheelhouse ./trusted-wheels --execute --scan-masked --budget 32 --json --test python test_regression.py
+```
+
+Only a passing baseline and a **passing** selected update trigger the
+scan. A failing update follows the usual reduction path. An UNKNOWN
+update does not establish a pass. With `--include`, only the selected
+changes participate. Use `--find-disjoint` separately.
+
+The scan tries nonempty proper subsets in increasing size, in change
+order within each size. It stops at the first reproducible failure and
+reuses earlier observations to check each single removal. In the example
+it probes the baseline, ABC, A, B, C, then AB. If A and B individually
+pass, AB is `FOUND`. If either was UNKNOWN, AB is `PARTIAL`.
+`--write-candidate` exports the failing subset with C at its old version.
+
+There can be exponentially many subsets. All probes share the original
+`--budget`, `--time-budget` and `--repeats` rules, including the two
+boundary checks. When scanning, `boundary_evidence` describes the passing
+selected update. JSON adds `masked_scan` with counts of proper subsets
+`attempted` and `unknown` (including interrupted repetitions), and a
+`stop_reason` of `FAILURE_FOUND`, `BUDGET_EXHAUSTED`,
+`TIME_BUDGET_EXHAUSTED` or `ALL_SUBSETS_TESTED`. Without a failure the
+status stays `REGRESSION_NOT_REPRODUCED` (exit 2). Only
+`ALL_SUBSETS_TESTED` with zero UNKNOWNs and no failure means every
+combination in scope passed this test.
+
 ### Additional disjoint failure groups
 
 Pass `--find-disjoint` to bisect to search for additional independent
