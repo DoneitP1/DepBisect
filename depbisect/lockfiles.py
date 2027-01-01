@@ -236,7 +236,7 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
         wheels = package.get("wheels")
         if not isinstance(wheels, list) or not wheels:
             reject(f"{name} has no locked wheel")
-        artifacts = []
+        artifacts = {}
         for wheel in wheels:
             keys_only(wheel, {"url", "hash", "size", "upload-time"}, f"wheel of {name}")
             url = wheel.get("url")
@@ -259,8 +259,11 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
             if "size" in wheel and (type(wheel["size"]) is not int or wheel["size"] <= 0):
                 reject(f"{name} has invalid wheel size metadata")
             # This is metadata only: never open or download the lock URL.
-            artifacts.append((unquote(parsed.path.rsplit("/", 1)[-1]), wheel["hash"][7:]))
-        wheel_hashes[name] = tuple(artifacts)
+            artifact, digest = unquote(parsed.path.rsplit("/", 1)[-1]), wheel["hash"][7:]
+            # Identical repeats collapse; a contradictory digest for one artifact is ambiguous.
+            if artifacts.setdefault(artifact, digest) != digest:
+                reject(f"{name} has conflicting hashes for {artifact}")
+        wheel_hashes[name] = tuple(artifacts.items())
         pins[name] = version
 
     if root is None:
