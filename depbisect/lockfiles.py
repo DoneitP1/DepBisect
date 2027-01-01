@@ -14,9 +14,7 @@ try:
 except ImportError:  # Python 3.10 remains supported for flat snapshots.
     tomllib = None
 
-_RANGE = re.compile(
-    r">=\s*(\d+)\.(\d+)(?:\.(\d+))?(?:\s*,\s*<\s*(\d+)\.(\d+)(?:\.(\d+))?)?"
-)
+_BOUND = re.compile(r"(>=|<)\s*([0-9]+)\.([0-9]+)(?:\.([0-9]+))?")
 _PYPI = "https://pypi.org/simple"
 INPUT_FORMATS = ("auto", "flat", "uv")
 
@@ -185,15 +183,30 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
     if type(revision) is not int or not 0 <= revision <= 5:
         reject("unsupported uv lock revision")
     raw_python = data.get("requires-python")
-    match = _RANGE.fullmatch(raw_python.strip()) if isinstance(raw_python, str) else None
-    if not match:
-        reject("requires-python must be a simple >=major.minor range, optionally followed by <major.minor")
-    lower = version_tuple(match.groups()[:3])
-    upper = version_tuple(match.groups()[3:]) if match.group(4) else None
-    if upper and upper <= lower:
+    if not isinstance(raw_python, str) or not raw_python.strip():
+        reject("requires-python must be a simple >=major.minor lower bound with an optional <major.minor upper bound")
+    lower = upper = None
+    for part in raw_python.split(","):
+        match = _BOUND.fullmatch(part.strip())
+        if not match:
+            reject(
+                "requires-python must be a simple >=major.minor lower bound with an optional <major.minor upper bound"
+            )
+        bound = version_tuple(match.groups()[1:])
+        if match.group(1) == ">=":
+            if lower is not None:
+                reject("requires-python contains duplicate >= bounds")
+            lower = bound
+        else:
+            if upper is not None:
+                reject("requires-python contains duplicate < bounds")
+            upper = bound
+    if lower is None:
+        reject("requires-python must include a >=major.minor lower bound")
+    if upper is not None and upper <= lower:
         reject("requires-python range is empty")
     normalized_range = ">=" + ".".join(map(str, lower))
-    if upper:
+    if upper is not None:
         normalized_range += ",<" + ".".join(map(str, upper))
     packages = data.get("package")
     if not isinstance(packages, list) or not packages:

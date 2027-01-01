@@ -399,6 +399,91 @@ wheels = [{{ {valid_wheel} }}]
         with self.assertRaisesRegex(ValueError, "duplicate dependencies"):
             self.parse_mutated(dup_dep)
 
+    def test_requires_python_bound_order_normalization_and_boundaries(self):
+        variants = (
+            ">=3.11,<3.14",
+            "<3.14,>=3.11",
+            " < 3.14 , >= 3.11 ",
+            " >= 3.11.0 , < 3.14.0 ",
+            "\t<3.14.0,  >= 3.11 ",
+        )
+        snapshots = [
+            self.parse_mutated(self.good_text.replace('requires-python = ">=3.11"', f'requires-python = "{spec}"', 1))
+            for spec in variants
+        ]
+        forward = snapshots[0]
+        self.assertEqual(forward.requires_python, ">=3.11.0,<3.14.0")
+        self.assertEqual(forward.lower_python, (3, 11, 0))
+        self.assertEqual(forward.upper_python, (3, 14, 0))
+        for spec, snap in zip(variants, snapshots):
+            with self.subTest(spec=spec):
+                self.assertEqual(snap, forward)
+                validate_pair(forward, snap, executing=True, python_info=(3, 11, 0, "final"))
+                for accepted in ((3, 11, 0, "final"), (3, 12, 5, "final"), (3, 13, 9, "final")):
+                    lockfiles.validate_snapshot(snap, python_info=accepted)
+                for rejected in (
+                    (3, 10, 9, "final"),
+                    (3, 11, 0, "candidate"),
+                    (3, 14, 0, "final"),
+                    (3, 15, 0, "final"),
+                ):
+                    with self.assertRaisesRegex(ValueError, "does not satisfy uv lock range"):
+                        lockfiles.validate_snapshot(snap, python_info=rejected)
+
+        patch_forward = self.parse_mutated(
+            self.good_text.replace('requires-python = ">=3.11"', 'requires-python = ">=3.11.2,<3.14.1"', 1)
+        )
+        patch_reversed = self.parse_mutated(
+            self.good_text.replace('requires-python = ">=3.11"', 'requires-python = " < 3.14.1 , >= 3.11.2 "', 1)
+        )
+        self.assertEqual(patch_reversed, patch_forward)
+        self.assertEqual(patch_reversed.requires_python, ">=3.11.2,<3.14.1")
+        for snap in (patch_forward, patch_reversed):
+            lockfiles.validate_snapshot(snap, python_info=(3, 11, 2, "final"))
+            lockfiles.validate_snapshot(snap, python_info=(3, 14, 0, "final"))
+            for rejected in ((3, 11, 1, "final"), (3, 14, 1, "final")):
+                with self.assertRaisesRegex(ValueError, "does not satisfy uv lock range"):
+                    lockfiles.validate_snapshot(snap, python_info=rejected)
+
+    def test_requires_python_rejects_duplicate_contradictory_and_unsupported_bounds(self):
+        cases = [
+            (">=3.11,>=3.12", "duplicate"),
+            (">=3.11,>=3.11", "duplicate"),
+            ("<3.14,<3.15", "duplicate"),
+            (">=3.11,<3.14,<3.15", "duplicate"),
+            ("<3.14,>=3.11,<3.15", "duplicate"),
+            ("<3.14,>=3.11,>=3.12", "duplicate"),
+            (">=3.14,<3.11", "empty"),
+            ("<3.11,>=3.14", "empty"),
+            (">=3.11,<3.11", "empty"),
+            ("<3.11,>=3.11", "empty"),
+            ("<3.11.0,>=3.11", "empty"),
+            ("<3.11.2,>=3.11.2", "empty"),
+            ("<3.14", "requires-python"),
+            ("", "requires-python"),
+            ("   ", "requires-python"),
+            ("^3.11", "requires-python"),
+            ("~=3.11", "requires-python"),
+            ("==3.11", "requires-python"),
+            ("==3.11.*", "requires-python"),
+            (">3.11,<3.14", "requires-python"),
+            (">=3.11,<=3.14", "requires-python"),
+            (">=3.11,!=3.12.0", "requires-python"),
+            ("<3.14,!=3.12,>=3.11", "requires-python"),
+            (">=3.11,", "requires-python"),
+            (",>=3.11", "requires-python"),
+            (">=3.11,,<3.14", "requires-python"),
+            (">=3", "requires-python"),
+            (">=3.11.0.1", "requires-python"),
+            (">=3.11a1", "requires-python"),
+            (">=3.11 <3.14", "requires-python"),
+        ]
+        for spec, message in cases:
+            with self.subTest(spec=spec):
+                mutated = self.good_text.replace('requires-python = ">=3.11"', f'requires-python = "{spec}"', 1)
+                with self.assertRaisesRegex(ValueError, message):
+                    self.parse_mutated(mutated)
+
 
 if __name__ == "__main__":
     unittest.main()
