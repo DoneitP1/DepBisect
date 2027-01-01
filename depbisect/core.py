@@ -1,6 +1,7 @@
 """Dependency snapshots and bounded delta debugging."""
 from dataclasses import dataclass, field
 from enum import Enum
+from itertools import combinations
 import re
 import math
 from pathlib import Path
@@ -98,6 +99,14 @@ class Result:
     budget_skipped_removals: tuple[str, ...] = ()
     boundary_evidence: str | None = None
     disjoint_search: "DisjointSearch | None" = None
+    masked_scan: "MaskedScan | None" = None
+
+
+@dataclass(frozen=True)
+class MaskedScan:
+    attempted: int
+    unknown: int
+    stop_reason: str
 
 
 @dataclass(frozen=True)
@@ -158,12 +167,15 @@ def _validated_changes(changes) -> tuple[Change, ...]:
 
 
 def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1,
-            deadline: SearchDeadline | None = None, find_disjoint: bool = False) -> Result:
+            deadline: SearchDeadline | None = None, find_disjoint: bool = False,
+            scan_masked: bool = False) -> Result:
     """Find locally 1-minimal failing subsets under one shared search allowance."""
     if type(budget) is not int or budget < 2:
         raise ValueError("budget must be an integer >= 2")
     if type(repeats) is not int or repeats < 1:
         raise ValueError("repeats must be a positive integer")
+    if scan_masked and find_disjoint:
+        raise ValueError("scan_masked and find_disjoint are mutually exclusive")
     changes = _validated_changes(changes)
     cache = {}
     trials = []
@@ -245,6 +257,34 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
                 return Result("FOUND" if verified else "PARTIAL", current, trials, verified,
                               tuple(unknown), tuple(skipped))
 
+    def scan_passing_update(result):
+        attempted = unknown = 0
+        # Never materialize the power set. Smaller subsets come first, so all
+        # single removals of the first failure already have cached evidence.
+        subsets = (subset for size in range(1, len(changes))
+                   for subset in combinations(changes, size))
+        for subset in subsets:
+            outcome = evaluate(subset)
+            if subset in cache:
+                attempted += 1
+                if outcome == Outcome.FAIL:
+                    result = reduce_failure(subset)
+                    result.boundary_evidence = _boundary_evidence(cache, changes)
+                    reason = "FAILURE_FOUND"
+                    break
+                if outcome == Outcome.UNKNOWN:
+                    unknown += 1
+            if deadline is not None and (deadline.interrupted or deadline.remaining() <= 0):
+                reason = "TIME_BUDGET_EXHAUSTED"
+                break
+            if subset not in cache:
+                reason = "BUDGET_EXHAUSTED"
+                break
+        else:
+            reason = "ALL_SUBSETS_TESTED"
+        result.masked_scan = MaskedScan(attempted, unknown, reason)
+        return result
+
     def finish(result):
         if find_disjoint:
             groups = []
@@ -287,12 +327,16 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
         ))
     if not changes:
         return finish(Result("NO_CHANGES", (), trials, False))
-    if evaluate(changes) != Outcome.FAIL:
-        return finish(Result(
+    full = evaluate(changes)
+    if full != Outcome.FAIL:
+        result = Result(
             "REGRESSION_NOT_REPRODUCED",
             (),
             trials,
             False,
-            boundary_evidence=_boundary_evidence(cache, tuple(changes)),
-        ))
+            boundary_evidence=_boundary_evidence(cache, changes),
+        )
+        if scan_masked and full == Outcome.PASS:
+            return scan_passing_update(result)
+        return finish(result)
     return finish(reduce_failure(changes))

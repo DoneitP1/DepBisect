@@ -129,7 +129,13 @@ This reads installed distribution metadata without importing the packages.
 It writes sorted, normalized names and preserves the recorded version spelling.
 Duplicate normalized names or invalid flat pins stop capture before any pins
 are printed. Check the exit status before using the file. Inspect the result
-for tooling such as pip and DepBisect itself. Flat pins do not record the
+for tooling such as pip and DepBisect itself. To leave named bootstrap
+packages out of the pins, repeat `--exclude NAME`, for example
+`python -m depbisect capture --exclude pip --exclude setuptools > good.txt`.
+Names are matched after the same normalization as captured pins, so spelling
+and case differences do not matter, and excluding a package that is not
+installed changes nothing. Without `--exclude`, every captured distribution
+is listed, including pip, setuptools and wheel. Flat pins do not record the
 interpreter, platform, package sources, editable paths, hashes or build options.
 
 ## Real project
@@ -172,6 +178,9 @@ path such as `--python /opt/python3.12/bin/python` before `--test` on
 `probe` or `bisect`. Use `--test python` to run the environment's Python.
 DepBisect checks the executable after `--execute` and reports the selected
 runtime in `--json`. It never downloads Python or searches `PATH` for it.
+The interpreter needs the `venv` and `ensurepip` modules. If either is missing,
+DepBisect stops before the first probe. Debian and Ubuntu ship `ensurepip` in
+the separate `python3-venv` package.
 
 For both `bisect` and `probe`, pip reads `--wheelhouse` from its original path.
 If that directory is inside `--project`, each temporary project copy skips
@@ -184,6 +193,13 @@ Include pytest itself in your snapshots if needed. The tested command receives
 exit code semantics: **0 pass, 1 regression, anything else unknown**. Adapt
 test commands to that convention. Avoid commands that return 1 for setup
 errors unrelated to the regression.
+
+Probes are unattended: pip and the test command get an empty standard input,
+even if you run DepBisect in a terminal or pipe a snapshot into it. A command
+that waits for an answer reads end-of-file at once instead of blocking until
+`--timeout`. An unhandled `EOFError` in a Python test exits with 1 and so counts
+as a regression. If your test needs input, supply it inside the project, for
+example from a file.
 
 A test wrapper with a different exit convention can use `--pass-codes 0,5`
 and `--fail-codes 2` with either `probe` or `bisect`. Each comma-separated
@@ -210,6 +226,19 @@ index. Filename presence is not a guarantee of interpreter/platform
 compatibility, artifact integrity, or a successful install. Exit 0 means
 all required names/versions have matching filenames, 1 means missing
 pairs, and 2 means invalid input.
+
+Add `--report-unused` to list valid wheel filenames that neither snapshot
+requires, such as stale artifacts left in the local wheelhouse:
+
+```bash
+depbisect check-wheelhouse good.txt bad.txt --wheelhouse ./wheels --report-unused --json
+```
+
+The opt-in `unused_wheel_filenames` field is sorted and kept separate from
+`ignored_wheel_filenames`, which holds invalid wheel names and non-regular
+entries. Unused wheels are only reported: they are never modified, moved or
+deleted, and they do not change the exit code. The default JSON schema is
+unchanged when the option is omitted.
 
 When both snapshots are supported uv locks, optionally compare local wheel
 bytes against their recorded SHA-256 digests:
@@ -252,8 +281,13 @@ skipped for lack of budget add no trials or time.
 into `setup` (project copy and fresh venv), `install`, `dependency_check` and
 `test`. A phase that times out or fails is included with the time it took.
 Phases that were not reached are left out, and so is `install` when a snapshot
-has no pins. The parts add up to slightly less than `duration_seconds`, which
-also covers removing the temporary directory.
+has no pins.
+
+`bisect` prints the totals by phase and includes them in
+`summary.total_phase_seconds` in JSON. Each executed repeat counts once.
+A measured zero is included, while a phase no probe reached is absent.
+The phase totals exclude cleanup and other probe overhead, so their sum can
+be less than `summary.total_probe_seconds`.
 
 ### Check one snapshot first
 
@@ -336,6 +370,40 @@ Groups skipped for lack of budget have no entry in `repeated_candidates`.
 
 This is a consistency check, not statistical proof that a test is stable.
 The single-snapshot `probe` command still runs exactly once.
+
+### Find failures hidden by a passing update
+
+Suppose upgrading A and B together breaks the test, but upgrading C as
+well fixes it. The baseline and the full update both pass. By default
+DepBisect stops there with `REGRESSION_NOT_REPRODUCED`. To explore
+intermediate upgrades, opt in with:
+
+```bash
+python -m depbisect bisect good.txt bad.txt --project ./my-test-project --wheelhouse ./trusted-wheels --execute --scan-masked --budget 32 --json --test python test_regression.py
+```
+
+Only a passing baseline and a **passing** selected update trigger the
+scan. A failing update follows the usual reduction path. An UNKNOWN
+update does not establish a pass. With `--include`, only the selected
+changes participate. Use `--find-disjoint` separately.
+
+The scan tries nonempty proper subsets in increasing size, in change
+order within each size. It stops at the first reproducible failure and
+reuses earlier observations to check each single removal. In the example
+it probes the baseline, ABC, A, B, C, then AB. If A and B individually
+pass, AB is `FOUND`. If either was UNKNOWN, AB is `PARTIAL`.
+`--write-candidate` exports the failing subset with C at its old version.
+
+There can be exponentially many subsets. All probes share the original
+`--budget`, `--time-budget` and `--repeats` rules, including the two
+boundary checks. When scanning, `boundary_evidence` describes the passing
+selected update. JSON adds `masked_scan` with counts of proper subsets
+`attempted` and `unknown` (including interrupted repetitions), and a
+`stop_reason` of `FAILURE_FOUND`, `BUDGET_EXHAUSTED`,
+`TIME_BUDGET_EXHAUSTED` or `ALL_SUBSETS_TESTED`. Without a failure the
+status stays `REGRESSION_NOT_REPRODUCED` (exit 2). Only
+`ALL_SUBSETS_TESTED` with zero UNKNOWNs and no failure means every
+combination in scope passed this test.
 
 ### Additional disjoint failure groups
 
@@ -548,6 +616,28 @@ Flat pins have an `unknown` role, so a comparison involving a flat file only
 reports pin changes. Detailed JSON adds `before_role` and `after_role` to
 each change. Without `--detailed`, the output stays the same.
 
+Use `diff --edges` to see when a different package starts pulling in a
+dependency, even if every version and direct or transitive role stays the same.
+
+```bash
+python -m depbisect diff old.uv.lock new.uv.lock --edges --json --fail-on-changes
+```
+
+For example, if `lib-x` moves from `a` to `b`, the result is:
+
+```json
+[
+  {"parent": "a", "child": "lib-x", "change": "removed"},
+  {"parent": "b", "child": "lib-x", "change": "added"}
+]
+```
+
+Text output uses `- a -> lib-x` and `+ b -> lib-x`. Edges include the virtual
+root and are sorted by normalized parent and child. The comparison reads
+two supported uv locks without resolving or installing anything. Flat pins
+have no edges. Version-only changes are ignored, so `--fail-on-changes` exits
+1 only for edge changes in this mode. Use `--detailed` or `--pep440` separately.
+
 Use `diff --fail-on-changes` in CI when snapshots must match. It exits 0
 for identical snapshots, 1 for differences, or 2 for invalid input. With
 `--detailed`, role-only changes also count as differences. Text and JSON
@@ -559,7 +649,10 @@ dependency graph, one exact version per package, universal Python wheels
 (`py3-none-any` or `py2.py3-none-any`), and a simple Python lower bound
 (`>=3.11`, optionally with an upper bound, e.g. `>=3.11,<3.14`).
 If provided, a wheel's `size` must be a positive integer; it is not checked
-against the artifact itself.
+against the artifact itself. Repeated wheel records for one artifact filename
+must agree: identical repeats collapse into one record, distinct alternative
+wheel filenames are all kept, and contradictory hashes for the same artifact
+are rejected as ambiguous.
 The virtual root is excluded from the package pins. The project directory is
 copied for testing rather than installed automatically.
 
@@ -649,6 +742,25 @@ only the saved report and never runs tests or posts the result.
 A successful summary exits 0 for every bisect status. Unreadable files and
 invalid reports exit 2.
 
+### Verify the snapshots behind a saved report
+
+Check whether two local files are the snapshots recorded in a saved bisect
+report:
+
+```bash
+python -m depbisect verify-report report.json good.txt bad.txt
+```
+
+The command compares the SHA-256 of each file's bytes with
+`inputs.good_sha256` and `inputs.bad_sha256`, and points out swapped files.
+Add `--json` for the recorded and actual hashes. It doesn't parse or run the
+snapshots, use the network or change any file.
+
+Exit 0 means both files match, 1 means at least one doesn't, and 2 means an
+unreadable file or a missing or invalid hash in the report. A mismatch only
+means that the bytes differ: a comment or line ending is enough, so it doesn't
+show that the pins are different.
+
 ## Safety
 
 Only run **trusted test code and wheels**. This CLI requires `--execute`
@@ -690,6 +802,18 @@ OS, Python version and reproducible steps so they can be fixed separately.
 
 Next steps include environment-aware lock resolution, stronger artifact hash
 verification, repeat/flakiness detection, resumable caches and container execution.
+
+### Core benchmarks
+
+Run `python -m demo.benchmark_core` from the checkout for a reproducible,
+offline benchmark of the reducer without creating environments or running
+subprocesses. It uses synthetic snapshots of 16, 64 and 256 changes, a sparse
+two-package interaction and a dense size-threshold failure, with tight and
+ample probe budgets. Each case prints the actual probe count, result status,
+candidate size and median reducer overhead over five runs (total elapsed
+search time minus recorded callback durations). The script checks that the
+probe trace is deterministic, contains no duplicates, stays within budget
+and supports any claimed minimality. Timing is descriptive, not a CI gate.
 
 ### Runtime context in bisect reports
 

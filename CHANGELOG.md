@@ -1,5 +1,10 @@
 # Release notes
 
+## Unreleased
+
+- Add `bisect --scan-masked` to explore intermediate failures when the
+  selected update passes, reporting incomplete subset evidence (#129).
+
 ## 0.5.0
 
 - Add opt-in `bisect --repeats N` for candidate stability checks (#2).
