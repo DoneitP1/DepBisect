@@ -268,8 +268,13 @@ skipped for lack of budget add no trials or time.
 into `setup` (project copy and fresh venv), `install`, `dependency_check` and
 `test`. A phase that times out or fails is included with the time it took.
 Phases that were not reached are left out, and so is `install` when a snapshot
-has no pins. The parts add up to slightly less than `duration_seconds`, which
-also covers removing the temporary directory.
+has no pins.
+
+`bisect` prints the totals by phase and includes them in
+`summary.total_phase_seconds` in JSON. Each executed repeat counts once.
+A measured zero is included, while a phase no probe reached is absent.
+The phase totals exclude cleanup and other probe overhead, so their sum can
+be less than `summary.total_probe_seconds`.
 
 ### Check one snapshot first
 
