@@ -185,6 +185,13 @@ exit code semantics: **0 pass, 1 regression, anything else unknown**. Adapt
 test commands to that convention. Avoid commands that return 1 for setup
 errors unrelated to the regression.
 
+Probes are unattended: pip and the test command get an empty standard input,
+even if you run DepBisect in a terminal or pipe a snapshot into it. A command
+that waits for an answer reads end-of-file at once instead of blocking until
+`--timeout`. An unhandled `EOFError` in a Python test exits with 1 and so counts
+as a regression. If your test needs input, supply it inside the project, for
+example from a file.
+
 A test wrapper with a different exit convention can use `--pass-codes 0,5`
 and `--fail-codes 2` with either `probe` or `bisect`. Each comma-separated
 set replaces its own default; codes must be integers from 0 to 255 and the

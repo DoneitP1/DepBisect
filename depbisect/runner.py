@@ -251,7 +251,8 @@ class Runner:
                     time_left = remaining()
                     budget_timeout = time_left is not None and (deadline_only or time_left <= self.timeout)
                     timeout = time_left if budget_timeout else self.timeout
-                    code = subprocess.run(args, cwd=cwd, env=env,
+                    # Nobody can answer a prompt in an unattended probe, so it gets EOF.
+                    code = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                           timeout=timeout, check=False).returncode
                     remaining()
