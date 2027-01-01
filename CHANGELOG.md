@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `check-range SNAPSHOT --require NAME<specifier>` to assert that selected
+  pins fall within packaging version ranges, reporting absent pins,
+  out-of-range versions and invalid specifiers separately without executing or
+  resolving anything.
 - Add `bisect --scan-masked` to explore intermediate failures when the
   selected update passes, reporting incomplete subset evidence (#129).
 

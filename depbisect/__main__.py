@@ -349,6 +349,39 @@ def _validate_one(parser, args, extra):
     return 0
 
 
+def _check_range(parser, args, extra):
+    """Assert selected pins satisfy packaging specifiers without running anything."""
+    from .ranges import check_ranges, parse_requirement
+
+    if extra:
+        parser.error("unexpected test arguments")
+    try:
+        # Reject invalid specifiers before reading or reporting on any snapshot.
+        for requirement in args.require:
+            parse_requirement(requirement)
+    except ValueError as exc:
+        parser.error(str(exc))
+    snapshot, digest = _load_cli_snapshot(parser, args.snapshot, args.input_format)
+    try:
+        report = check_ranges(snapshot, args.require)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.json:
+        print(json.dumps({
+            "status": report["status"],
+            "snapshot_sha256": digest,
+            "snapshot": report["snapshot"],
+            "checked": report["checked"],
+        }, indent=2))
+    else:
+        print(f"Status: {report['status']} | snapshot: {report['snapshot']['format']}"
+              f" | checks: {len(report['checked'])}")
+        for check in report["checked"]:
+            pin = "(absent)" if check["version"] is None else f"{check['name']}=={check['version']}"
+            print(f"{check['name']}{check['specifier']}: {check['status']} {pin}")
+    return 0 if report["status"] == "SATISFIED" else 1
+
+
 def _verify_report(parser, args, extra):
     if extra:
         parser.error("unexpected test arguments")
@@ -591,6 +624,14 @@ def _run(argv):
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("check-range", help="assert selected pins satisfy packaging version specifiers")
+    p.add_argument("snapshot", help="flat pins or uv snapshot to check; use - for stdin")
+    p.add_argument("--require", action="append", required=True, metavar="REQUIREMENT",
+                   help="package name and packaging specifier, such as 'name>=1.0,<2' (repeatable)")
+    p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
+                   help="snapshot format (default: auto; .lock means uv, otherwise flat)")
+    p.add_argument("--json", action="store_true")
+    _add_json_errors(p)
     extra = []
     if "--" in argv:
         split = argv.index("--")
@@ -617,6 +658,8 @@ def _run(argv):
             return _check_wheelhouse(parser, args, extra)
         if args.mode == "validate":
             return _validate_one(parser, args, extra)
+        if args.mode == "check-range":
+            return _check_range(parser, args, extra)
         if args.mode == "verify-report":
             return _verify_report(parser, args, extra)
         if args.mode == "export-pins":

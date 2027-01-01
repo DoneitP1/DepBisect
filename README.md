@@ -308,6 +308,46 @@ error**. Select the parser with `--input-format flat` or `--input-format uv` if
 the file name doesn't match its content. The Python that runs `validate` doesn't
 have to satisfy the range in the lock; `bisect` and `probe` check that later.
 
+### Assert a version range for selected pins
+
+Use `check-range` to assert that selected pins fall inside allowed version ranges,
+for example during a release check. It reads one snapshot and never resolves,
+installs or executes anything:
+
+```bash
+depbisect check-range good.txt --require "urllib3>=1.26,<3" --require "certifi>=2024.7" --json
+depbisect check-range good.uv.lock --require "IDNA==3.10"
+```
+
+Each `--require` holds a package name and `packaging` version specifiers. The
+command uses the same optional `packaging` dependency as `diff --pep440`
+(`pip install depbisect-cli[pep440]`), accepts flat pins and supported uv locks,
+and takes the usual `--input-format` override, including one explicit-format
+stdin snapshot (`-`). Names are normalized as elsewhere, so `Foo_Bar>=1` and
+`foo.bar>=1` both select the pin `foo-bar`; a uv lock is checked through the same
+pins that `diff` and `bisect` use, so the virtual project root is not a pin.
+
+Every requirement keeps its own status, which distinguishes an absent pin, an
+invalid specifier and a version outside the range:
+
+- `IN_RANGE`: the pin is present and satisfies every specifier.
+- `OUT_OF_RANGE`: the pin is present, with a version outside the range.
+- `ABSENT`: the snapshot has no such pin, so the range asserted nothing.
+- An invalid specifier, a requirement without one, or two requirements for the
+  same normalized name is invalid input rather than a result: it exits 2 with a
+  `usage` error, before the snapshot is read.
+
+Pins are compared as PEP 440 versions, so a prerelease is judged by its place in
+the version order instead of being rejected for being a prerelease: a pin
+`pre==2.0rc1` satisfies `>=2.0rc1` and `<3`, while `>=2.0` and `<2.0` exclude it
+because PEP 440 excludes prereleases of the version an exclusive bound names.
+
+The JSON report contains `status`, `snapshot_sha256`, `snapshot` metadata and one
+`checked` entry per requirement (`requirement`, `name`, `specifier`, `version`
+and `status`). `status` is `SATISFIED` only when every entry is `IN_RANGE`. The
+exit code is **0 when satisfied, 1 when a pin is absent or out of range, and 2
+for invalid input**.
+
 ### Limit the search to selected changes
 
 Repeat `--include NAME` to vary only those changes against the good snapshot.
