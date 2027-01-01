@@ -98,6 +98,7 @@ class Result:
     budget_skipped_removals: tuple[str, ...] = ()
     boundary_evidence: str | None = None
     disjoint_search: "DisjointSearch | None" = None
+    atomic_groups: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -157,14 +158,48 @@ def _validated_changes(changes) -> tuple[Change, ...]:
     return changes
 
 
+def validate_atomic_groups(groups, changes=None):
+    """Normalize disjoint groups against the changes in the search scope."""
+    if not groups:
+        return ()
+    available = {canonical(c.name) for c in changes} if changes is not None else None
+    seen = set()
+    normalized = []
+    for group in groups:
+        if isinstance(group, str):
+            raise ValueError("expected a sequence of package names per atomic group")
+        members = []
+        for raw in group:
+            if not isinstance(raw, str) or not DIST_NAME.fullmatch(raw):
+                raise ValueError(f"invalid atomic group member: {raw!r}")
+            name = canonical(raw)
+            if available is not None and name not in available:
+                raise ValueError(f"atomic group has no in-scope change for {name}")
+            if name in seen:
+                raise ValueError(f"duplicate atomic group member: {name}")
+            members.append(name)
+            seen.add(name)
+        if len(members) < 2:
+            raise ValueError("an atomic group needs at least two members")
+        normalized.append(tuple(sorted(members)))
+    return tuple(sorted(normalized))
+
+
 def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1,
-            deadline: SearchDeadline | None = None, find_disjoint: bool = False) -> Result:
-    """Find locally 1-minimal failing subsets under one shared search allowance."""
+            deadline: SearchDeadline | None = None, find_disjoint: bool = False,
+            atomic_groups=()) -> Result:
+    """Find a locally 1-minimal failure, removing each atomic group as a unit.
+
+    Probes always receive flat changes. Removal evidence labels grouped names
+    with '+', which cannot occur in a distribution name.
+    """
     if type(budget) is not int or budget < 2:
         raise ValueError("budget must be an integer >= 2")
     if type(repeats) is not int or repeats < 1:
         raise ValueError("repeats must be a positive integer")
     changes = _validated_changes(changes)
+    atomic_groups = validate_atomic_groups(atomic_groups, changes)
+    membership = {name: "+".join(group) for group in atomic_groups for name in group}
     cache = {}
     trials = []
     def evaluate(candidate):
@@ -203,7 +238,19 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
         return aggregate
 
     def reduce_failure(changes):
+        # Partition by first occurrence, but preserve the original flat order
+        # for probes, cache hits and exports even for interleaved groups.
         current = changes
+        if membership:
+            labels = tuple(membership.get(canonical(c.name), c.name) for c in changes)
+            current = tuple(dict.fromkeys(labels))
+
+        def expand(units):
+            if not membership:
+                return units
+            selected = set(units)
+            return tuple(c for c, label in zip(changes, labels) if label in selected)
+
         granularity = 2
         while (len(current) >= 2 and len(trials) < budget and
                (deadline is None or deadline.remaining() > 0)):
@@ -214,7 +261,7 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
                 if deadline is not None and deadline.remaining() <= 0:
                     break
                 complement = current[:start] + current[start + size:]
-                if evaluate(complement) == Outcome.FAIL:
+                if evaluate(expand(complement)) == Outcome.FAIL:
                     current = complement
                     granularity = max(2, granularity - 1)
                     smaller = True
@@ -230,22 +277,25 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
             unknown, skipped = [], []
             for i, removed in enumerate(current):
                 candidate = current[:i] + current[i+1:]
-                outcome = evaluate(candidate)
+                flat = expand(candidate)
+                outcome = evaluate(flat)
                 if outcome == Outcome.FAIL:
                     current = candidate
                     break
                 if outcome == Outcome.UNKNOWN:
                     # Only real probes populate the cache, including UNKNOWN results.
-                    if candidate in cache:
-                        unknown.append(removed.name)
+                    label = removed if membership else removed.name
+                    if flat in cache:
+                        unknown.append(label)
                     else:
-                        skipped.append(removed.name)
+                        skipped.append(label)
             else:
                 verified = not unknown and not skipped
-                return Result("FOUND" if verified else "PARTIAL", current, trials, verified,
+                return Result("FOUND" if verified else "PARTIAL", expand(current), trials, verified,
                               tuple(unknown), tuple(skipped))
 
     def finish(result):
+        result.atomic_groups = atomic_groups
         if find_disjoint:
             groups = []
             residual = tuple(changes)

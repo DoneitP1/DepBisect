@@ -9,7 +9,7 @@ import sys
 from time import monotonic
 from collections import Counter
 from . import __version__
-from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
+from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate, validate_atomic_groups
 from .lockfiles import (
     INPUT_FORMATS,
     _decode_snapshot,
@@ -481,6 +481,8 @@ def _run(argv):
             p.add_argument("--budget", type=int, default=64)
             p.add_argument("--time-budget", type=float, metavar="SECONDS",
                            help="total monotonic search time allowance; subprocess timeouts are capped by time remaining")
+            p.add_argument("--atomic-group", action="append", default=[], metavar="NAME,NAME,...",
+                           help="always vary these changes together (repeat for disjoint groups)")
             p.add_argument("--find-disjoint", action="store_true",
                            help="search residual changes for additional failing groups under the same budgets")
             p.add_argument("--repeats", type=int, default=1,
@@ -615,6 +617,10 @@ def _run(argv):
                 parser.error(f"--include has no change for {', '.join(sorted(missing))}")
             scope = {"included": sorted(included), "total_changes": len(changes)}
             changes = tuple(c for c in changes if c.name in included)
+        try:
+            groups = validate_atomic_groups([g.split(",") for g in args.atomic_group], changes)
+        except ValueError as exc:
+            parser.error(f"--atomic-group: {exc}")
         if args.write_candidate is not None:
             _check_output(parser, "--write-candidate", args.write_candidate)
             if args.save_report is not None and args.save_report.resolve() == args.write_candidate.resolve():
@@ -627,9 +633,13 @@ def _run(argv):
             runner.deadline = deadline
         probe = _with_progress(runner, args.budget, deadline) if args.progress else runner
         result = isolate(changes, probe, args.budget, repeats=args.repeats,
-                         find_disjoint=args.find_disjoint, **deadline_options)
+                         find_disjoint=args.find_disjoint, atomic_groups=groups, **deadline_options)
         time_exhausted = deadline is not None and deadline.remaining() <= 0
         report = asdict(result)
+        if groups:
+            report["minimality_unit"] = "group"
+        else:
+            report.pop("atomic_groups")
         if not args.find_disjoint:
             report.pop("disjoint_search", None)
         else:
@@ -700,6 +710,9 @@ def _run(argv):
         if args.json or args.save_report is not None:
             _emit_report(args, report)
         if not args.json:
+            if groups:
+                print("Group-level 1-minimality only. Atomic groups: " +
+                      ", ".join("+".join(group) for group in groups))
             print(f"Status: {result.status} | probes: {len(result.trials)} | verified 1-minimal: {result.one_minimal}"
                   f" | probe time: {report['summary']['total_probe_seconds']:.2f}s")
             if selected:

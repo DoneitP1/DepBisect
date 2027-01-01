@@ -293,6 +293,35 @@ the normalized names and `scope.total_changes` counts all changes between the
 inputs. `summary.candidate_changes` counts only the selected changes. Omit
 `--include` to search all changes.
 
+### Keep coupled changes together
+
+Use `--atomic-group` when a migration requires two or more changes to move
+together. For example, after running `python demo/make_wheels.py`, try:
+
+```sh
+python -m depbisect bisect demo/good.txt demo/bad.txt \
+  --project demo/project --wheelhouse demo/wheelhouse --execute \
+  --atomic-group dbdemo-alpha,dbdemo-gamma \
+  --atomic-group dbdemo-beta,dbdemo-zeta --test python test_regression.py
+```
+
+The demo fails when both alpha and beta are upgraded. With these groups the
+result also contains gamma and zeta. Removing either **whole group** makes
+the test pass. This establishes group-level 1-minimality only. It does not
+show that gamma or zeta is independently necessary.
+
+Repeat the option for disjoint groups. Every name must identify a change
+within the selected `--include` scope. Names are normalized as for `--include`,
+so `my_lib` and `my-lib` cannot appear twice, even across groups. Each
+ungrouped change remains a separate unit. These rules also apply to residual
+searches with `--find-disjoint`. Repeats and budgets still count executions.
+
+The Python API accepts `isolate(changes, probe, atomic_groups=[("a", "b")])`.
+Probes, trial records and candidate exports still use individual packages.
+Grouped JSON reports add `atomic_groups` and `"minimality_unit": "group"`.
+Removal evidence such as `"a+b"` means a single check with both changes
+removed. Omit the option for the usual package-level search and report.
+
 ### Check repeated trials for flaky tests
 
 Use `bisect --repeats N` (default 1) to run each unique candidate in N
@@ -613,7 +642,8 @@ portable deterministic smoke test.
 
 ## What the result means
 
-- FOUND: observed a failing subset and every one-change removal passed;
+- FOUND: observed a failing subset and removing any one unit passed
+  (a package change or a declared atomic group). The result is
   **1-minimal under this test oracle**, not globally minimal or proof of blame.
 - PARTIAL: a smaller failing set may exist; budget or unknown outcomes prevented
   verifying 1-minimality. No unknown result is treated as passing.
