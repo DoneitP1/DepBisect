@@ -502,6 +502,8 @@ def _run(argv):
                            help="override --input-format for the known-good snapshot")
             p.add_argument("--bad-format", choices=INPUT_FORMATS,
                            help="override --input-format for the known-bad snapshot")
+            p.add_argument("--edges", action="store_true",
+                           help="compare parent-child relationships between two uv locks")
             p.add_argument("--detailed", action="store_true",
                            help="show dependency roles on each side (unknown for flat pins)")
             p.add_argument("--fail-on-changes", action="store_true",
@@ -588,6 +590,8 @@ def _run(argv):
     p.add_argument("--exclude", action="append", default=[], type=_package_name, metavar="NAME",
                    help="omit this package from the captured pins (repeatable)")
     args = parser.parse_args(argv)
+    if args.mode == "diff" and args.edges and (args.detailed or args.pep440):
+        parser.error("--edges cannot be combined with --detailed or --pep440")
     if getattr(args, "report_version", None) is not None and not args.json:
         parser.error("--report-version requires --json")
     if args.mode == "capture":
@@ -641,7 +645,9 @@ def _run(argv):
         if args.mode == "diff":
             validate_pair(good_snapshot, bad_snapshot)
         good, bad = good_snapshot.pins, bad_snapshot.pins
-        if args.mode == "diff" and args.detailed:
+        if args.mode == "diff" and args.edges:
+            changes = good_snapshot.edge_diff(bad_snapshot)
+        elif args.mode == "diff" and args.detailed:
             changes = good_snapshot.detailed_diff(bad_snapshot)
         else:
             changes = diff(good, bad)
@@ -654,7 +660,8 @@ def _run(argv):
                 _emit_report(args, [asdict(c) for c in changes])
             else:
                 print(f"Snapshots: {good_snapshot.format} ({len(good)} packages) -> {bad_snapshot.format} ({len(bad)} packages)")
-                print("\n".join(map(str, changes)) or "No dependency changes")
+                empty = "No dependency edge changes" if args.edges else "No dependency changes"
+                print("\n".join(map(str, changes)) or empty)
             return 1 if args.fail_on_changes and changes else 0
         _validate_execution_args(parser, args)
         scope = None

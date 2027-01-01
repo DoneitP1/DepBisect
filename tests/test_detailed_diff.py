@@ -96,6 +96,55 @@ class DetailedDiff(unittest.TestCase):
             return output.getvalue()
 
     @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
+    def test_edges_detect_reparenting_inside_a_cycle_with_identical_pins_and_roles(self):
+        old = (".lock", lock(["a", "b"], [
+            ("a", "1", ["Lib.X"]), ("b", "1", []), ("lib-x", "1", ["a"]),
+        ]))
+        new = (".lock", lock(["b", "a"], [
+            ("lib-x", "1", ["a"]), ("b", "1", ["LIB_X"]), ("a", "1", []),
+        ]))
+        self.assertEqual(json.loads(self.compare(old, new, "--detailed", "--json")), [])
+        edges = [
+            {"parent": "a", "child": "lib-x", "change": "removed"},
+            {"parent": "b", "child": "lib-x", "change": "added"},
+        ]
+        args = ("--edges", "--fail-on-changes")
+        out = self.compare(old, new, *args, "--json", expected_exit=1)
+        self.assertEqual(json.loads(out), edges)
+        text = self.compare(old, new, *args, expected_exit=1)
+        self.assertEqual(text.splitlines()[-2:], ["- a -> lib-x", "+ b -> lib-x"])
+        versioned = self.compare(old, new, "--edges", "--json", "--report-version", "1")
+        self.assertEqual(json.loads(versioned)["report"], edges)
+
+    @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
+    def test_edges_include_the_root_and_ignore_order_case_and_versions(self):
+        base = (".lock", lock(["p"], [("p", "1", ["lib-x"]), ("lib-x", "2", [])]))
+        same = (".lock", lock(["P"], [("lib-x", "2", []), ("p", "3", ["LIB_X"])]))
+        direct = (".lock", lock(["p", "lib-x"], [("p", "1", []), ("lib-x", "2", [])]))
+        self.assertEqual(self.compare(base, same, "--edges", "--fail-on-changes", "--json"), "[]\n")
+        self.assertIn("No dependency edge changes", self.compare(base, base, "--edges"))
+        self.assertEqual(json.loads(self.compare(base, direct, "--edges", "--json")), [
+            {"parent": "app", "child": "lib-x", "change": "added"},
+            {"parent": "p", "child": "lib-x", "change": "removed"},
+        ])
+        flat = (".txt", "p==1\nlib-x==2\n")
+        invalid = (".lock", lock(["missing"], []))
+        for left, right in ((flat, base), (base, flat), (base, invalid)):
+            with self.subTest(left=left), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as exc:
+                    self.compare(left, right, "--edges")
+                self.assertEqual(exc.exception.code, 2)
+
+    def test_edges_require_graphs_and_reject_version_options(self):
+        flat = (".txt", "p==1\n")
+        for flags, message in (([], "two uv locks"), (["--detailed"], "--detailed"), (["--pep440"], "--pep440")):
+            with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit) as exc:
+                    self.compare(flat, flat, "--edges", *flags)
+                self.assertEqual(exc.exception.code, 2)
+                self.assertIn(message, error.getvalue())
+
+    @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
     def test_promotion_and_version_changes(self):
         good = (".lock", lock(["parent", "old"], [
             ("parent", "1", ["lib_x", "child"]), ("old", "1", []),

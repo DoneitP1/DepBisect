@@ -582,6 +582,28 @@ Flat pins have an `unknown` role, so a comparison involving a flat file only
 reports pin changes. Detailed JSON adds `before_role` and `after_role` to
 each change. Without `--detailed`, the output stays the same.
 
+Use `diff --edges` to see when a different package starts pulling in a
+dependency, even if every version and direct or transitive role stays the same.
+
+```bash
+python -m depbisect diff old.uv.lock new.uv.lock --edges --json --fail-on-changes
+```
+
+For example, if `lib-x` moves from `a` to `b`, the result is:
+
+```json
+[
+  {"parent": "a", "child": "lib-x", "change": "removed"},
+  {"parent": "b", "child": "lib-x", "change": "added"}
+]
+```
+
+Text output uses `- a -> lib-x` and `+ b -> lib-x`. Edges include the virtual
+root and are sorted by normalized parent and child. The comparison reads
+two supported uv locks without resolving or installing anything. Flat pins
+have no edges. Version-only changes are ignored, so `--fail-on-changes` exits
+1 only for edge changes in this mode. Use `--detailed` or `--pep440` separately.
+
 Use `diff --fail-on-changes` in CI when snapshots must match. It exits 0
 for identical snapshots, 1 for differences, or 2 for invalid input. With
 `--detailed`, role-only changes also count as differences. Text and JSON
