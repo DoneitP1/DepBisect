@@ -173,7 +173,12 @@ project root, an absolute path, a path containing `..`, or a symlink/junction
 at any path component). Only the selected subtree is skipped: a directory
 with the same name elsewhere is still copied. The original project is not
 modified. An exclusion cannot contain the selected `--project-subdir`.
-Omitting the option preserves the default copy rules.
+
+To skip a single large file, use repeatable `--exclude-file FILE`, for example
+`--exclude-file data/dump.sqlite`. It follows the same path rules, must name an
+existing regular file with its exact spelling, and does not expand patterns:
+a file with the same name elsewhere is still copied.
+Omitting both options preserves the default copy rules.
 
 By default, the Python running DepBisect creates each fresh virtual
 environment. To test another installed version, pass a trusted executable

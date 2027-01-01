@@ -16,23 +16,27 @@ EXCLUDED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".env",
             ".ssh", ".aws", ".npmrc", ".pypirc", "dist", "build"}
 
 
-def _excluded_project_dirs(project, directories):
-    """Validate lexical project-relative directory paths, without following aliases."""
+def _excluded_project_paths(project, values, is_selected_type, message):
+    """Validate lexical project-relative paths, without following aliases."""
     excluded = set()
-    for value in directories:
+    for value in values:
         path = pathlib.Path(value)
-        message = "--exclude-dir must name an existing relative directory inside --project (not a symlink or junction)"
         if not path.parts or path.anchor or ".." in path.parts:
             raise ValueError(message)
         target = project
-        for name in path.parts:
+        for depth, name in enumerate(path.parts, start=1):
             target = target / name
+            is_type = is_selected_type if depth == len(path.parts) else stat.S_ISDIR
             try:
                 info = target.lstat()
             except (OSError, ValueError) as exc:
                 raise ValueError(message) from exc
-            if (not stat.S_ISDIR(info.st_mode) or
+            if (not is_type(info.st_mode) or
                     getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise ValueError(message)
+            # A filesystem that ignores case finds "Data" as "data", but the copy
+            # compares listed names and would silently keep the path.
+            if target not in target.parent.iterdir():
                 raise ValueError(message)
         # Reject alternate spellings that the filesystem resolves to another
         # lexical entry (for example Windows short names or trailing dots).
@@ -46,12 +50,26 @@ def _excluded_project_dirs(project, directories):
     return frozenset(excluded)
 
 
-def copy_project(source, destination, *, wheelhouse=None, temporary_root=None, exclude_dirs=()):
+def _excluded_project_dirs(project, directories):
+    return _excluded_project_paths(
+        project, directories, stat.S_ISDIR,
+        "--exclude-dir must name an existing relative directory inside --project (not a symlink or junction)")
+
+
+def _excluded_project_files(project, files):
+    return _excluded_project_paths(
+        project, files, stat.S_ISREG,
+        "--exclude-file must name an existing regular file by its relative path inside --project "
+        "(not a symlink, and not inside a symlink or junction)")
+
+
+def copy_project(source, destination, *, wheelhouse=None, temporary_root=None, exclude_dirs=(), exclude_files=()):
     # No symlinks, no known private/build directories; copy only source selected by caller.
     def ignore(directory, names):
         parent = pathlib.Path(directory)
         ignored = {n for n in names if n in EXCLUDED or n.startswith(".env.") or
-                   (parent / n).is_symlink() or (parent / n) in exclude_dirs}
+                   (parent / n).is_symlink() or (parent / n) in exclude_dirs or
+                   (parent / n) in exclude_files}
         # Runner resolves both paths. Prune only this child, never another directory of the same name.
         if wheelhouse is not None and parent == wheelhouse.parent:
             ignored.add(wheelhouse.name)
@@ -193,7 +211,8 @@ class ExitCodePolicy:
 
 class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
-                 *, project_subdir=None, python=None, deadline=None, exclude_dirs=(), exit_policy=None):
+                 *, project_subdir=None, python=None, deadline=None, exclude_dirs=(), exclude_files=(),
+                 exit_policy=None):
         self.python = python
         self.good = good
         self.project = project.resolve()
@@ -205,6 +224,7 @@ class Runner:
         self.deadline = deadline
         self.exit_policy = exit_policy if exit_policy is not None else ExitCodePolicy()
         self.exclude_dirs = _excluded_project_dirs(self.project, exclude_dirs)
+        self.exclude_files = _excluded_project_files(self.project, exclude_files)
         test_cwd = self._test_cwd(self.project)
         if any(test_cwd.is_relative_to(path) for path in self.exclude_dirs):
             raise ValueError("--project-subdir cannot be inside an --exclude-dir directory")
@@ -249,7 +269,7 @@ class Runner:
                 root = pathlib.Path(root).resolve()
                 work = root / "project"
                 copy_project(self.project, work, wheelhouse=self.wheelhouse, temporary_root=root,
-                             exclude_dirs=self.exclude_dirs)
+                             exclude_dirs=self.exclude_dirs, exclude_files=self.exclude_files)
                 remaining()
                 # The copy can omit directories that exist in the checkout.
                 test_cwd = self._test_cwd(work)

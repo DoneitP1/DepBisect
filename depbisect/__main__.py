@@ -192,6 +192,8 @@ def _prepare_runner(parser, args, extra, snapshot, bad=None):
     options = {"project_subdir": args.project_subdir}
     if args.exclude_dir:
         options["exclude_dirs"] = args.exclude_dir
+    if args.exclude_file:
+        options["exclude_files"] = args.exclude_file
     if args.pass_codes is not None or args.fail_codes is not None:
         options["exit_policy"] = _exit_policy(args)
     info = selected = None
@@ -632,6 +634,8 @@ def _run(argv):
                            help="run the test in this relative directory of the copied project")
             p.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
                            help="skip this project-relative directory when copying (repeatable)")
+            p.add_argument("--exclude-file", action="append", default=[], metavar="FILE",
+                           help="skip this project-relative regular file when copying (repeatable)")
             p.add_argument("--python", type=Path, metavar="PATH",
                            help="trusted local Python executable for fresh probe environments")
             p.add_argument("--wheelhouse", type=Path)
@@ -682,6 +686,8 @@ def _run(argv):
                    help="run the test in this relative directory of the copied project")
     p.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
                    help="skip this project-relative directory when copying (repeatable)")
+    p.add_argument("--exclude-file", action="append", default=[], metavar="FILE",
+                   help="skip this project-relative regular file when copying (repeatable)")
     p.add_argument("--python", type=Path, metavar="PATH",
                    help="trusted local Python executable for fresh probe environments")
     p.add_argument("--wheelhouse", type=Path)
