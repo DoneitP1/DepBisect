@@ -1,11 +1,14 @@
 """Dependency snapshots and bounded delta debugging."""
 from dataclasses import dataclass, field
 from enum import Enum
+from itertools import combinations
 import re
 import math
 from pathlib import Path
 from time import monotonic
 from typing import Callable
+
+MINIMUM_SEARCH_LIMIT = 12  # At most 4096 distinct candidates, including both boundaries.
 
 DIST_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$")
 PIN = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)==([A-Za-z0-9][A-Za-z0-9.+!_-]*)$")
@@ -98,6 +101,13 @@ class Result:
     budget_skipped_removals: tuple[str, ...] = ()
     boundary_evidence: str | None = None
     disjoint_search: "DisjointSearch | None" = None
+    minimum_search: "MinimumSearch | None" = None
+
+
+@dataclass(frozen=True)
+class MinimumSearch:
+    verified: bool
+    stop_reason: str
 
 
 @dataclass(frozen=True)
@@ -158,13 +168,18 @@ def _validated_changes(changes) -> tuple[Change, ...]:
 
 
 def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1,
-            deadline: SearchDeadline | None = None, find_disjoint: bool = False) -> Result:
-    """Find locally 1-minimal failing subsets under one shared search allowance."""
+            deadline: SearchDeadline | None = None, find_disjoint: bool = False,
+            find_minimum: bool = False) -> Result:
+    """Find a 1-minimal failure, or opt into a bounded minimum-cardinality search."""
     if type(budget) is not int or budget < 2:
         raise ValueError("budget must be an integer >= 2")
     if type(repeats) is not int or repeats < 1:
         raise ValueError("repeats must be a positive integer")
     changes = _validated_changes(changes)
+    if find_minimum and find_disjoint:
+        raise ValueError("find_minimum and find_disjoint cannot be combined")
+    if find_minimum and len(changes) > MINIMUM_SEARCH_LIMIT:
+        raise ValueError(f"find_minimum accepts at most {MINIMUM_SEARCH_LIMIT} changes")
     cache = {}
     trials = []
     def evaluate(candidate):
@@ -224,6 +239,27 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
             if granularity >= len(current):
                 break
             granularity = min(len(current), granularity * 2)
+        return check_removals(current)
+
+    def minimum_failure():
+        # The full set already failed. Visit smaller sets in input order within
+        # each size, without assuming that failure persists in a superset.
+        reason = "VERIFIED"
+        for size in range(1, len(changes)):
+            for candidate in combinations(changes, size):
+                outcome = evaluate(candidate)
+                if outcome == Outcome.FAIL:
+                    return candidate, reason
+                if outcome == Outcome.UNKNOWN:
+                    if deadline is not None and deadline.remaining() <= 0:
+                        return changes, "TIME_BUDGET_EXHAUSTED"
+                    if candidate not in cache:
+                        return changes, "BUDGET_EXHAUSTED"
+                    # A smaller failure is still useful even without proof.
+                    reason = "UNKNOWN"
+        return changes, reason
+
+    def check_removals(current):
         # Explicit 1-minimality check: no single removal can still fail.
         # Repeat when one can be removed; unknown/budget -> not verified minimal.
         while True:
@@ -245,7 +281,9 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
                 return Result("FOUND" if verified else "PARTIAL", current, trials, verified,
                               tuple(unknown), tuple(skipped))
 
-    def finish(result):
+    def finish(result, minimum_stop=None):
+        if find_minimum:
+            result.minimum_search = MinimumSearch(minimum_stop == "VERIFIED", minimum_stop or result.status)
         if find_disjoint:
             groups = []
             residual = tuple(changes)
@@ -295,4 +333,9 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
             False,
             boundary_evidence=_boundary_evidence(cache, tuple(changes)),
         ))
+    if find_minimum:
+        candidate, reason = minimum_failure()
+        # The cache already holds every attempted removal. Keep the local
+        # evidence separate from the stronger minimum-cardinality claim.
+        return finish(check_removals(candidate), reason)
     return finish(reduce_failure(changes))

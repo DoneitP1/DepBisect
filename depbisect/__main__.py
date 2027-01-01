@@ -9,7 +9,9 @@ import sys
 from time import monotonic
 from collections import Counter
 from . import __version__
-from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
+from .core import (
+    DIST_NAME, MINIMUM_SEARCH_LIMIT, Outcome, SearchDeadline, apply, canonical, diff, isolate,
+)
 from .lockfiles import (
     INPUT_FORMATS,
     _decode_snapshot,
@@ -86,6 +88,8 @@ def _next_step(result, *, scoped=False, time_exhausted=False):
         if result.boundary_evidence == "NOT_ATTEMPTED":
             return "The selected changes were not attempted. Increase --budget or lower --repeats."
         return "Check the selected changes and any UNKNOWN outcomes, or omit --include to try all changes."
+    if result.minimum_search is not None and result.minimum_search.stop_reason == "UNKNOWN":
+        return "Resolve UNKNOWN candidate outcomes before claiming a minimum-cardinality failure."
     if result.status == "PARTIAL":
         steps = []
         if result.budget_skipped_removals:
@@ -481,8 +485,11 @@ def _run(argv):
             p.add_argument("--budget", type=int, default=64)
             p.add_argument("--time-budget", type=float, metavar="SECONDS",
                            help="total monotonic search time allowance; subprocess timeouts are capped by time remaining")
-            p.add_argument("--find-disjoint", action="store_true",
-                           help="search residual changes for additional failing groups under the same budgets")
+            search = p.add_mutually_exclusive_group()
+            search.add_argument("--find-disjoint", action="store_true",
+                                help="search residual changes for additional failing groups under the same budgets")
+            search.add_argument("--find-minimum", action="store_true",
+                                help=f"search by increasing size for a smallest failure (up to {MINIMUM_SEARCH_LIMIT} changes)")
             p.add_argument("--repeats", type=int, default=1,
                            help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
             p.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
@@ -615,6 +622,8 @@ def _run(argv):
                 parser.error(f"--include has no change for {', '.join(sorted(missing))}")
             scope = {"included": sorted(included), "total_changes": len(changes)}
             changes = tuple(c for c in changes if c.name in included)
+        if args.find_minimum and len(changes) > MINIMUM_SEARCH_LIMIT:
+            parser.error(f"--find-minimum accepts at most {MINIMUM_SEARCH_LIMIT} changes. Narrow with --include.")
         if args.write_candidate is not None:
             _check_output(parser, "--write-candidate", args.write_candidate)
             if args.save_report is not None and args.save_report.resolve() == args.write_candidate.resolve():
@@ -627,9 +636,12 @@ def _run(argv):
             runner.deadline = deadline
         probe = _with_progress(runner, args.budget, deadline) if args.progress else runner
         result = isolate(changes, probe, args.budget, repeats=args.repeats,
-                         find_disjoint=args.find_disjoint, **deadline_options)
+                         find_disjoint=args.find_disjoint, find_minimum=args.find_minimum,
+                         **deadline_options)
         time_exhausted = deadline is not None and deadline.remaining() <= 0
         report = asdict(result)
+        if not args.find_minimum:
+            report.pop("minimum_search", None)
         if not args.find_disjoint:
             report.pop("disjoint_search", None)
         else:
@@ -725,6 +737,9 @@ def _run(argv):
                 print("Removals returning UNKNOWN: " + ", ".join(result.unknown_removals))
             if result.budget_skipped_removals:
                 print("Removals skipped (budget exhausted): " + ", ".join(result.budget_skipped_removals))
+            if result.minimum_search is not None:
+                print(f"Verified minimum cardinality: {result.minimum_search.verified} "
+                      f"({result.minimum_search.stop_reason})")
             if result.disjoint_search is not None:
                 for number, group in enumerate(result.disjoint_search.groups, 1):
                     print(f"Group {number}: verified 1-minimal: {group.one_minimal}")

@@ -337,6 +337,32 @@ Groups skipped for lack of budget have no entry in `repeated_candidates`.
 This is a consistency check, not statistical proof that a test is stable.
 The single-snapshot `probe` command still runs exactly once.
 
+### Smallest failing set
+
+Use `bisect --find-minimum` or `isolate(..., find_minimum=True)` when two
+changes fail together but a *different* change may also fail on its own.
+After confirming a passing baseline and a failing full selection, this mode
+tries single changes, then pairs, and so on. It stops at the first observed
+failure in that order. Ties follow input order (sorted package names for
+the CLI). If no smaller failure is observed, the full selection remains
+the candidate.
+
+This search accepts up to 12 selected changes. Narrow a larger comparison
+with `--include`. The result then applies only to that selection. The worst
+case is `2**n` candidates including the two boundaries, or 4,096 for 12
+changes. The usual `--budget`, `--time-budget` and `--repeats` apply.
+For example, six changes with two repeats may need `--budget 128`.
+Choose either `--find-minimum` or `--find-disjoint` for a run.
+
+Check `minimum_search.verified` in JSON or the **Verified minimum cardinality**
+line in text. A true result means every smaller subset passed. An UNKNOWN
+outcome (including mixed repeats) or an interrupted search prevents this
+claim. `minimum_search.stop_reason` records `VERIFIED`, `UNKNOWN`,
+`BUDGET_EXHAUSTED`, `TIME_BUDGET_EXHAUSTED` or the boundary status.
+`FOUND` and the exit code still describe single removals. For example,
+a failing pair can be 1-minimal even when an unrelated singleton returned
+UNKNOWN.
+
 ### Additional disjoint failure groups
 
 Pass `--find-disjoint` to bisect to search for additional independent
@@ -613,8 +639,9 @@ portable deterministic smoke test.
 
 ## What the result means
 
-- FOUND: observed a failing subset and every one-change removal passed;
-  **1-minimal under this test oracle**, not globally minimal or proof of blame.
+- FOUND: observed a failing subset and every one-change removal passed.
+  This means **1-minimal under this test oracle**. For the stronger claim
+  about all smaller subsets, check [minimum cardinality](#smallest-failing-set).
 - PARTIAL: a smaller failing set may exist; budget or unknown outcomes prevented
   verifying 1-minimality. No unknown result is treated as passing.
 - BASELINE_NOT_PASSING / REGRESSION_NOT_REPRODUCED / NO_CHANGES: the boundary
