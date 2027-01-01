@@ -476,6 +476,8 @@ def _run(argv):
             p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
             p.add_argument("--write-candidate", type=Path, metavar="FILE",
                            help="export observed failing pins to a new flat snapshot (FOUND or PARTIAL)")
+            p.add_argument("--subset-first", action="store_true",
+                           help="test chunks of changes on their own before testing the complements")
             p.add_argument("--include", action="append", type=_package_name, metavar="NAME",
                            help="only vary this package's change (repeat for multiple packages)")
             p.add_argument("--budget", type=int, default=64)
@@ -627,7 +629,8 @@ def _run(argv):
             runner.deadline = deadline
         probe = _with_progress(runner, args.budget, deadline) if args.progress else runner
         result = isolate(changes, probe, args.budget, repeats=args.repeats,
-                         find_disjoint=args.find_disjoint, **deadline_options)
+                         find_disjoint=args.find_disjoint, subset_first=args.subset_first,
+                         **deadline_options)
         time_exhausted = deadline is not None and deadline.remaining() <= 0
         report = asdict(result)
         if not args.find_disjoint:
@@ -657,6 +660,8 @@ def _run(argv):
                 trial.reason for trial in result.trials if trial.outcome.value == "UNKNOWN"
             )),
         }
+        if args.subset_first:
+            report["summary"]["strategy"] = "subset-first"
         if deadline is not None:
             report["summary"]["time_budget_seconds"] = args.time_budget
             report["summary"]["search_elapsed_seconds"] = deadline.elapsed()

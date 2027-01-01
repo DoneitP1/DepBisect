@@ -293,6 +293,30 @@ the normalized names and `scope.total_changes` counts all changes between the
 inputs. `summary.candidate_changes` counts only the selected changes. Omit
 `--include` to search all changes.
 
+### Try subsets first
+
+By default, `bisect` removes one chunk of changes at a time and tests what
+remains. Add `--subset-first` before `--test` to try each chunk on its own,
+in order, before testing the complements. A failing chunk becomes the new
+candidate and the search starts again with two chunks. The Python equivalent
+is `isolate(changes, probe, subset_first=True)`.
+
+Both orders reuse cached results and check every single removal before
+claiming 1-minimality. The same budgets and repeats apply across all groups
+with `--find-disjoint`. With `--subset-first`, JSON reports include
+`summary.strategy` set to `"subset-first"`.
+
+Search order can change both the work and the result. These measurements
+from `tests/test_subset_first.py` use eight changes in order from a through h,
+one execution per candidate and a budget of 64. Counts include both boundary
+probes and the final removal checks.
+
+| Failure condition | Default probes | Subset-first probes | Changes found (default / subset-first) |
+| --- | ---: | ---: | --- |
+| a or h | 5 | 5 | h / a |
+| b and g together | 14 | 18 | b + g / b + g |
+| a without c, or d and h together | 12 | 6 | d + h / a |
+
 ### Check repeated trials for flaky tests
 
 Use `bisect --repeats N` (default 1) to run each unique candidate in N

@@ -150,9 +150,27 @@ def _validated_changes(changes) -> tuple[Change, ...]:
     return changes
 
 
+def _reduction_candidates(current, granularity, subset_first):
+    """Yield each candidate and the next granularity if it fails."""
+    size = (len(current) + granularity - 1) // granularity
+    starts = range(0, len(current), size)
+    if subset_first:
+        for start in starts:
+            yield current[start:start + size], 2
+        if len(starts) == 2:
+            return  # Each chunk was also the other's complement.
+    # Keep interactions that span chunks by removing one chunk at a time.
+    for start in starts:
+        yield current[:start] + current[start + size:], max(2, granularity - 1)
+
+
 def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1,
-            deadline: SearchDeadline | None = None, find_disjoint: bool = False) -> Result:
-    """Find locally 1-minimal failing subsets under one shared search allowance."""
+            deadline: SearchDeadline | None = None, find_disjoint: bool = False,
+            subset_first: bool = False) -> Result:
+    """Find locally 1-minimal failing subsets under one shared search allowance.
+
+    With subset_first, try each chunk in input order before its complements.
+    """
     if type(budget) is not int or budget < 2:
         raise ValueError("budget must be an integer >= 2")
     if type(repeats) is not int or repeats < 1:
@@ -200,16 +218,14 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
         granularity = 2
         while (len(current) >= 2 and len(trials) < budget and
                (deadline is None or deadline.remaining() > 0)):
-            # Complement reduction catches multi-package interactions.
-            size = (len(current) + granularity - 1) // granularity
             smaller = False
-            for start in range(0, len(current), size):
+            candidates = _reduction_candidates(current, granularity, subset_first)
+            for candidate, next_granularity in candidates:
                 if deadline is not None and deadline.remaining() <= 0:
                     break
-                complement = current[:start] + current[start + size:]
-                if evaluate(complement) == Outcome.FAIL:
-                    current = complement
-                    granularity = max(2, granularity - 1)
+                if evaluate(candidate) == Outcome.FAIL:
+                    current = candidate
+                    granularity = next_granularity
                     smaller = True
                     break
             if smaller:

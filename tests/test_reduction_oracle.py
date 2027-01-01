@@ -29,6 +29,11 @@ class ReductionOracleTests(unittest.TestCase):
                         self.check_reduction(oracle, budget, repeats=2)
 
     def check_reduction(self, oracle, budget, repeats):
+        for subset_first in (False, True):
+            with self.subTest(subset_first=subset_first):
+                self.check_evidence(oracle, budget, repeats, subset_first)
+
+    def check_evidence(self, oracle, budget, repeats, subset_first):
         calls = []
         observed = {}
 
@@ -40,7 +45,7 @@ class ReductionOracleTests(unittest.TestCase):
             calls.append((candidate, outcome))
             return outcome, "oracle"
 
-        result = isolate(CHANGES, probe, budget, repeats=repeats)
+        result = isolate(CHANGES, probe, budget, repeats=repeats, subset_first=subset_first)
         self.assertLessEqual(len(calls), budget)
         self.assertEqual([(t.changes, t.outcome) for t in result.trials], calls)
         for group in observed.values():
