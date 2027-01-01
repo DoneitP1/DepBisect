@@ -2,6 +2,9 @@
 
 ## 0.5.0
 
+- Add opt-in `diff --stats` change counts for additions, removals, version
+  changes and detailed role-only changes, in text and JSON, without changing
+  exit statuses (#175).
 - Add opt-in `bisect --repeats N` for candidate stability checks (#2).
   Preserve individual observations, aggregate unanimous outcomes, classify
   mixed outcomes as UNKNOWN, and enforce the execution budget.

@@ -63,6 +63,23 @@ def diff(good, bad) -> tuple[Change, ...]:
                  for name in sorted(good.keys() | bad.keys())
                  if good.get(name) != bad.get(name))
 
+def change_counts(changes) -> dict[str, int]:
+    """Count additions, removals, version changes and supported role-only changes."""
+    counts = {"total": len(changes), "additions": 0, "removals": 0,
+              "version_changes": 0, "role_only_changes": 0}
+    for change in changes:
+        if change.before is None:
+            counts["additions"] += 1
+        elif change.after is None:
+            counts["removals"] += 1
+        elif change.before != change.after:
+            counts["version_changes"] += 1
+        else:
+            # Detailed diffs of two uv locks also report pure role changes.
+            counts["role_only_changes"] += 1
+    return counts
+
+
 def apply(good, changes) -> dict[str, str]:
     pins = dict(good)
     for change in changes:

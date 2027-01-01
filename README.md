@@ -99,8 +99,9 @@ python -m depbisect diff good.txt bad.txt --json --report-version 1
 
 Every version 1 result has the envelope `{"schema_version": 1, "mode": "diff",
 "report": [...]}`. The `mode` is `diff`, `probe`, or `bisect`, and `report`
-contains the corresponding legacy JSON payload (a list for diff, an object
-for probe and bisect). The version is an integer independent of the package
+contains the corresponding legacy JSON payload (a list for diff, or the counts
+object when `diff --stats` is used; an object for probe and bisect).
+The version is an integer independent of the package
 version. Requesting an unsupported version or omitting `--json` is an input
 error. Invalid-input output requested via `--json-errors` retains its separate,
 existing error shape; it is not a result report. Forwarded test arguments after
@@ -562,6 +563,23 @@ Use `diff --fail-on-changes` in CI when snapshots must match. It exits 0
 for identical snapshots, 1 for differences, or 2 for invalid input. With
 `--detailed`, role-only changes also count as differences. Text and JSON
 output are unchanged, and without the flag a successful diff still exits 0.
+
+Add `diff --stats` when only a concise count of the differences is needed:
+
+```bash
+python -m depbisect diff good.txt bad.txt --stats
+python -m depbisect diff old.uv.lock new.uv.lock --detailed --stats --json
+```
+
+The text output replaces the per-pin listing with a single
+`Changes: N total (additions: …, removals: …, version changes: …, role-only changes: …)`
+line, and `--json` emits the same counts as an object with the keys `total`,
+`additions`, `removals`, `version_changes` and `role_only_changes`. Role-only
+changes are only counted when `--detailed` compares two uv locks; `--pep440`
+still decides which pins count as version changes. Identical or empty snapshots
+report all zeros. The flag changes output only: exit statuses, including
+`--fail-on-changes`, stay the same. With `--report-version 1`, the counts object
+is the `report` payload of the version 1 envelope.
 
 The parser accepts uv lock version 1, revisions 0–5, for a **single virtual root
 project** using the public PyPI registry. It requires a complete reachable

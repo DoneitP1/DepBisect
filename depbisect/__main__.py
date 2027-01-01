@@ -9,7 +9,16 @@ import sys
 from time import monotonic
 from collections import Counter
 from . import __version__
-from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
+from .core import (
+    DIST_NAME,
+    Outcome,
+    SearchDeadline,
+    apply,
+    canonical,
+    change_counts,
+    diff,
+    isolate,
+)
 from .lockfiles import (
     INPUT_FORMATS,
     _decode_snapshot,
@@ -149,6 +158,17 @@ def _pep440_changes(good, bad, changes, detailed):
     return tuple(change for change in changes
                  if before.get(change.name) != after.get(change.name)
                  or (compare_roles and change.before_role != change.after_role))
+
+
+def _stats_line(counts):
+    """Render change counts for the concise text summary."""
+    return (
+        f"Changes: {counts['total']} total ("
+        f"additions: {counts['additions']}, "
+        f"removals: {counts['removals']}, "
+        f"version changes: {counts['version_changes']}, "
+        f"role-only changes: {counts['role_only_changes']})"
+    )
 
 
 def _validate_execution_args(parser, args):
@@ -461,6 +481,8 @@ def _run(argv):
                            help="override --input-format for the known-bad snapshot")
             p.add_argument("--detailed", action="store_true",
                            help="show dependency roles on each side (unknown for flat pins)")
+            p.add_argument("--stats", "--counts", dest="stats", action="store_true",
+                           help="summarize the changes as counts instead of listing each pin")
             p.add_argument("--fail-on-changes", action="store_true",
                            help="exit 1 if differences are found (0 identical, 2 invalid input)")
         if name == "bisect":
@@ -600,11 +622,16 @@ def _run(argv):
                 parser.error("unexpected test arguments")
             if args.pep440:
                 changes = _pep440_changes(good_snapshot, bad_snapshot, changes, args.detailed)
+            counts = change_counts(changes) if args.stats else None
             if args.json:
-                _emit_report(args, [asdict(c) for c in changes])
+                _emit_report(args, counts if counts is not None
+                             else [asdict(c) for c in changes])
             else:
                 print(f"Snapshots: {good_snapshot.format} ({len(good)} packages) -> {bad_snapshot.format} ({len(bad)} packages)")
-                print("\n".join(map(str, changes)) or "No dependency changes")
+                if counts is not None:
+                    print(_stats_line(counts))
+                else:
+                    print("\n".join(map(str, changes)) or "No dependency changes")
             return 1 if args.fail_on_changes and changes else 0
         _validate_execution_args(parser, args)
         scope = None

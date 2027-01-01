@@ -9,6 +9,11 @@ from unittest.mock import patch
 from depbisect import lockfiles
 from depbisect.__main__ import main
 
+try:
+    import packaging.version
+except ImportError:
+    packaging = None
+
 
 def lock(roots, packages):
     """Build a synthetic uv lock with no real artifacts."""
@@ -210,3 +215,102 @@ class DetailedDiff(unittest.TestCase):
                     self.compare(flat, uv, flag, fmt)
                 self.assertEqual(exc.exception.code, 2)
                 self.assertIn(message, error.getvalue())
+
+
+class DiffStatistics(unittest.TestCase):
+    def compare(self, good, bad, *options, expected_exit=0):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for name, (suffix, text) in zip(("good", "bad"), (good, bad)):
+                path = Path(directory) / (name + suffix)
+                path.write_text(text, encoding="utf-8")
+                paths.append(str(path))
+            output = io.StringIO()
+            with patch("depbisect.__main__.Runner") as runner, contextlib.redirect_stdout(output):
+                self.assertEqual(main(["diff", *paths, *options]), expected_exit)
+                runner.assert_not_called()
+            return output.getvalue()
+
+    def counts(self, good, bad, *options):
+        return json.loads(self.compare(good, bad, "--stats", "--json", *options))
+
+    def test_unchanged_and_empty_snapshots_report_zero_counts(self):
+        zeros = {"total": 0, "additions": 0, "removals": 0,
+                 "version_changes": 0, "role_only_changes": 0}
+        for good, bad in (((".txt", "lib==1\n"), (".txt", "lib==1\n")),
+                          ((".txt", ""), (".txt", ""))):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.counts(good, bad), zeros)
+                self.assertIn("Changes: 0 total (additions: 0, removals: 0, "
+                              "version changes: 0, role-only changes: 0)",
+                              self.compare(good, bad, "--stats"))
+                # Without the flag the existing text and JSON output stay put.
+                self.assertIn("No dependency changes", self.compare(good, bad))
+                self.assertEqual(json.loads(self.compare(good, bad, "--json")), [])
+
+    def test_mixed_snapshots_count_each_change_kind(self):
+        good = (".txt", "kept==1\nbumped==1\nremoved==1\n")
+        bad = (".txt", "kept==1\nbumped==2\nadded==1\n")
+        self.assertEqual(self.counts(good, bad), {
+            "total": 3, "additions": 1, "removals": 1,
+            "version_changes": 1, "role_only_changes": 0,
+        })
+        self.assertIn("Changes: 3 total (additions: 1, removals: 1, "
+                      "version changes: 1, role-only changes: 0)",
+                      self.compare(good, bad, "--stats"))
+        # Flat pins have no dependency graph, so --detailed adds no role-only counts.
+        self.assertEqual(self.counts(good, bad, "--detailed")["role_only_changes"], 0)
+
+    @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
+    def test_role_only_changes_count_only_when_detailed(self):
+        good = (".lock", lock(["parent", "old"], [
+            ("parent", "1", ["lib_x", "child"]), ("old", "1", []),
+            ("lib-x", "2", []), ("child", "1", []),
+        ]))
+        bad = (".lock", lock(["parent", "LIB.X"], [
+            ("parent", "1", ["lib-x", "child", "new"]), ("new", "1", []),
+            ("lib-x", "2", []), ("child", "2", []),
+        ]))
+        self.assertEqual(self.counts(good, bad), {
+            "total": 3, "additions": 1, "removals": 1,
+            "version_changes": 1, "role_only_changes": 0,
+        })
+        self.assertEqual(self.counts(good, bad, "--detailed"), {
+            "total": 4, "additions": 1, "removals": 1,
+            "version_changes": 1, "role_only_changes": 1,
+        })
+        self.assertIn("Changes: 4 total (additions: 1, removals: 1, "
+                      "version changes: 1, role-only changes: 1)",
+                      self.compare(good, bad, "--detailed", "--stats"))
+
+    @unittest.skipUnless(packaging, "requires the pep440 extra")
+    def test_pep440_equivalent_pins_are_not_counted_as_version_changes(self):
+        good = (".txt", "lib==1.0\n")
+        bad = (".txt", "lib==1.0.0\n")
+        self.assertEqual(self.counts(good, bad)["version_changes"], 1)
+        self.assertEqual(self.counts(good, bad, "--pep440"),
+                         {"total": 0, "additions": 0, "removals": 0,
+                          "version_changes": 0, "role_only_changes": 0})
+
+    def test_stats_keeps_default_and_fail_on_changes_exit_semantics(self):
+        good = (".txt", "lib==1\n")
+        changed = (".txt", "lib==2\n")
+        for bad, code in ((good, 0), (changed, 1)):
+            with self.subTest(bad=bad):
+                self.compare(good, bad, "--stats", expected_exit=0)
+                self.compare(good, bad, "--stats", "--json", expected_exit=0)
+                output = self.compare(good, bad, "--stats", "--fail-on-changes",
+                                      expected_exit=code)
+                self.assertIn("Changes:", output)
+
+    def test_stats_json_uses_the_versioned_envelope(self):
+        good = (".txt", "lib==1\n")
+        bad = (".txt", "lib==2\nextra==1\n")
+        document = json.loads(self.compare(good, bad, "--stats", "--json",
+                                           "--report-version", "1"))
+        self.assertEqual(document, {
+            "schema_version": 1,
+            "mode": "diff",
+            "report": {"total": 2, "additions": 1, "removals": 0,
+                       "version_changes": 1, "role_only_changes": 0},
+        })
