@@ -439,6 +439,19 @@ def _compare_reports(parser, args, extra):
     return 0 if report["status"] == "MATCH" else 1
 
 
+def _load_snapshot_pair(parser, args):
+    good_format = getattr(args, "good_format", None) or args.input_format
+    bad_format = getattr(args, "bad_format", None) or args.input_format
+    if args.good == args.bad == "-":
+        parser.error("only one snapshot may come from stdin")
+    # Reject ambiguous streams before waiting for EOF, whichever side is piped.
+    if (args.good == "-" and good_format == "auto") or (args.bad == "-" and bad_format == "auto"):
+        parser.error("stdin snapshots need an explicit flat or uv input format")
+    good_snapshot, good_sha256 = _load_cli_snapshot(parser, args.good, good_format)
+    bad_snapshot, bad_sha256 = _load_cli_snapshot(parser, args.bad, bad_format)
+    return good_snapshot, good_sha256, bad_snapshot, bad_sha256
+
+
 def _check_wheelhouse(parser, args, extra):
     from .wheelhouse import inventory, verify_hashes
 
@@ -446,15 +459,7 @@ def _check_wheelhouse(parser, args, extra):
         parser.error("unexpected arguments after --")
     if not args.wheelhouse.is_dir():
         parser.error("--wheelhouse must be a directory", _PATH)
-    good_format = args.good_format or args.input_format
-    bad_format = args.bad_format or args.input_format
-    if args.good == args.bad == "-":
-        parser.error("only one snapshot may come from stdin")
-    if ((args.good == "-" and good_format == "auto") or
-            (args.bad == "-" and bad_format == "auto")):
-        parser.error("stdin snapshots need an explicit flat or uv input format")
-    good, _ = _load_cli_snapshot(parser, args.good, good_format)
-    bad, _ = _load_cli_snapshot(parser, args.bad, bad_format)
+    good, _, bad, _ = _load_snapshot_pair(parser, args)
     validate_pair(good, bad)
     report = inventory(good.pins, bad.pins, args.wheelhouse,
                        report_unused=args.report_unused, check_tags=args.check_tags)
@@ -489,6 +494,35 @@ def _check_wheelhouse(parser, args, extra):
     if report["missing"] or report.get("incompatible"):
         return 1
     return 1 if args.verify_hashes and not report["integrity"]["verified"] else 0
+
+
+def _export_wheel_manifest(parser, args, extra):
+    from .wheelhouse import wheel_manifest
+
+    if extra:
+        parser.error("unexpected arguments after --")
+    good, good_sha256, bad, bad_sha256 = _load_snapshot_pair(parser, args)
+    manifest = wheel_manifest(good, bad)
+    payload = {
+        **manifest,
+        "inputs": {
+            "good_sha256": good_sha256,
+            "bad_sha256": bad_sha256,
+        },
+    }
+    text = json.dumps(payload, indent=2)
+    if args.output is not None:
+        _check_output(parser, "--output", args.output)
+        data = (text + "\n").encode("utf-8")
+        with args.output.open("xb") as stream:
+            stream.write(data)
+        digest = hashlib.sha256(data).hexdigest()
+    if args.json or args.output is None:
+        print(text)
+    else:
+        print(f"Exported {len(manifest['artifacts'])} wheel artifacts to {args.output}")
+        print(f"Manifest SHA-256: {digest}")
+    return 0
 
 
 def _check_output(parser, option, target):
@@ -586,6 +620,15 @@ def _add_json_errors(parser):
                         help="report invalid input as a JSON object on stdout (still exits 2)")
 
 
+def _add_pair_format_options(parser):
+    parser.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
+                        help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
+    parser.add_argument("--good-format", choices=INPUT_FORMATS,
+                        help="override --input-format for the known-good snapshot")
+    parser.add_argument("--bad-format", choices=INPUT_FORMATS,
+                        help="override --input-format for the known-bad snapshot")
+
+
 def _run(argv):
     parser = _Parser(description="Isolate dependency regressions with reproducible tests.")
     parser.add_argument("--version", action="version", version=f"DepBisect {__version__}")
@@ -609,16 +652,14 @@ def _run(argv):
         if name == "diff":
             p.add_argument("--pep440", action="store_true",
                            help="compare versions using PEP 440 equivalence (requires packaging)")
-        p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
-                       help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
+            _add_pair_format_options(p)
+        else:
+            p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
+                           help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
         _add_json_errors(p)
         _report_options(p, save=name == "bisect")
         if name == "diff":
-            p.add_argument("--good-format", choices=INPUT_FORMATS,
-                           help="override --input-format for the known-good snapshot")
-            p.add_argument("--bad-format", choices=INPUT_FORMATS,
-                           help="override --input-format for the known-bad snapshot")
             p.add_argument("--edges", action="store_true",
                            help="compare parent-child relationships between two uv locks")
             p.add_argument("--detailed", action="store_true",
@@ -662,6 +703,18 @@ def _run(argv):
     p.add_argument("snapshot", help="flat snapshot to read, regardless of filename; use - for stdin")
     p.add_argument("-o", "--output", type=Path, metavar="FILE",
                    help="new flat snapshot file (default: write the pins to stdout)")
+    p = sub.add_parser(
+        "export-wheel-manifest",
+        help="export a static JSON manifest of locked wheel basenames and SHA-256 digests",
+    )
+    p.add_argument("good", help="known-good uv lock; use - for stdin")
+    p.add_argument("bad", help="known-bad uv lock; use - for stdin")
+    _add_pair_format_options(p)
+    p.add_argument("-o", "--output", type=Path, metavar="FILE",
+                   help="write the JSON manifest to a new file")
+    p.add_argument("--json", action="store_true",
+                   help="print the JSON manifest to stdout even when --output is given")
+    _add_json_errors(p)
     p = sub.add_parser("explain", help="show why a uv lock includes a package")
     p.add_argument("snapshot", help="uv lock to inspect; use - for stdin")
     p.add_argument("package", help="dependency name")
@@ -693,9 +746,7 @@ def _run(argv):
     p.add_argument("--wheelhouse", type=Path, required=True)
     p.add_argument("--check-tags", action="store_true",
                    help="require a wheel with compatible filename tags for the running Python")
-    p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto")
-    p.add_argument("--good-format", choices=INPUT_FORMATS)
-    p.add_argument("--bad-format", choices=INPUT_FORMATS)
+    _add_pair_format_options(p)
     p.add_argument("--verify-hashes", action="store_true",
                    help="verify local wheel bytes against SHA-256 in two supported uv locks")
     p.add_argument("--report-unused", "--report-unused-wheels", dest="report_unused",
@@ -734,6 +785,8 @@ def _run(argv):
     try:
         if args.mode == "check-wheelhouse":
             return _check_wheelhouse(parser, args, extra)
+        if args.mode == "export-wheel-manifest":
+            return _export_wheel_manifest(parser, args, extra)
         if args.mode == "validate":
             return _validate_one(parser, args, extra)
         if args.mode == "normalize":
@@ -771,17 +824,7 @@ def _run(argv):
                 parser.error("unexpected test arguments")
             print(summarize(args.report))
             return 0
-        good_format = bad_format = args.input_format
-        if args.mode == "diff":
-            good_format = args.good_format or args.input_format
-            bad_format = args.bad_format or args.input_format
-        if args.good == args.bad == "-":
-            parser.error("only one snapshot may come from stdin")
-        # Reject ambiguous streams before waiting for EOF, whichever side is piped.
-        if (args.good == "-" and good_format == "auto") or (args.bad == "-" and bad_format == "auto"):
-            parser.error("stdin snapshots need an explicit flat or uv input format")
-        good_snapshot, good_sha256 = _load_cli_snapshot(parser, args.good, good_format)
-        bad_snapshot, bad_sha256 = _load_cli_snapshot(parser, args.bad, bad_format)
+        good_snapshot, good_sha256, bad_snapshot, bad_sha256 = _load_snapshot_pair(parser, args)
         if args.mode == "diff":
             validate_pair(good_snapshot, bad_snapshot)
         good, bad = good_snapshot.pins, bad_snapshot.pins
