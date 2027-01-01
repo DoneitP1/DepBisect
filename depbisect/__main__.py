@@ -12,6 +12,7 @@ from . import __version__
 from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
 from .lockfiles import (
     INPUT_FORMATS,
+    ROLES,
     _decode_snapshot,
     read_snapshot_with_hash,
     validate_pair,
@@ -306,17 +307,25 @@ def _validate_one(parser, args, extra):
     """Parse one snapshot without executing anything or checking the running Python."""
     if extra:
         parser.error("unexpected test arguments")
+    if args.role and not args.list_packages:
+        parser.error("--role requires --list-packages")
     snapshot, digest = _load_cli_snapshot(parser, args.snapshot, args.input_format)
     roles = None
     if snapshot.direct_dependencies is not None:
         counts = Counter(map(snapshot.role, snapshot.pins))
         roles = {role: counts[role] for role in ("direct", "transitive")}
+    listing = snapshot.listing(args.role) if args.list_packages else None
     if args.json:
         report = {
             "status": "VALID",
             "snapshot_sha256": digest,
             "snapshot": {**snapshot.metadata(), "roles": roles},
         }
+        if listing is not None:
+            report["packages"] = [
+                {"name": name, "version": version, "role": role}
+                for name, version, role in listing
+            ]
         print(json.dumps(report, indent=2))
     else:
         print(f"Status: VALID | format: {snapshot.format} | packages: {len(snapshot.pins)}")
@@ -326,6 +335,8 @@ def _validate_one(parser, args, extra):
             print(f"Roles: unknown ({snapshot.format} snapshots do not record them)")
         else:
             print("Roles: " + ", ".join(f"{role}={count}" for role, count in roles.items()))
+        for name, version, role in listing or ():
+            print(f"{name}=={version} ({role})")
     return 0
 
 
@@ -533,6 +544,10 @@ def _run(argv):
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--list-packages", action="store_true",
+                   help="also list sorted name==version pins with their dependency role")
+    p.add_argument("--role", action="append", choices=ROLES, metavar="ROLE",
+                   help=f"with --list-packages, only list this role (repeatable: {', '.join(ROLES)})")
     extra = []
     if "--" in argv:
         split = argv.index("--")

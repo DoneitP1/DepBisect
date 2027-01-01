@@ -10,6 +10,9 @@
   Thanks to [namanraii](https://github.com/DoneitP1/DepBisect/pull/22)
   for the earlier investigation and proposed implementation.
 - Keep the `depbisect-cli` distribution and `depbisect` command.
+- Add opt-in `validate --list-packages` for a sorted name/version/role listing
+  with repeatable `--role` filters. Flat snapshots are documented and listed
+  with `unknown` roles; nothing is installed, resolved or executed.
 
 ## 0.3.0
 

@@ -274,6 +274,27 @@ error**. Select the parser with `--input-format flat` or `--input-format uv` if
 the file name doesn't match its content. The Python that runs `validate` doesn't
 have to satisfy the range in the lock; `bisect` and `probe` check that later.
 
+Add `--list-packages` to also print the snapshot's pins, sorted by normalized
+name, with the role each package has in the dependency graph:
+
+```console
+$ python -m depbisect validate tests/fixtures/good.uv.lock --list-packages
+Status: VALID | format: uv | packages: 2
+Root project: depbisect-lock-example | requires-python: >=3.11.0
+Roles: direct=2, transitive=0
+certifi==2025.8.3 (direct)
+idna==3.10 (direct)
+```
+
+In `--json` the listing is a top-level `packages` array of
+`{"name", "version", "role"}` objects, next to the existing fields. Repeat
+`--role direct`, `--role transitive` or `--role unknown` to keep only some
+roles; `--role` requires `--list-packages` and a role that matches nothing is
+not an error. Flat snapshots don't record a dependency graph, so their pins are
+listed with the `unknown` role instead of a guess. A snapshot with no pins
+prints no package lines. The listing is static: like the rest of `validate`, it
+only parses and prints, and never resolves, installs or runs anything.
+
 ### Limit the search to selected changes
 
 Repeat `--include NAME` to vary only those changes against the good snapshot.

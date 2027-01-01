@@ -19,6 +19,8 @@ _RANGE = re.compile(
 )
 _PYPI = "https://pypi.org/simple"
 INPUT_FORMATS = ("auto", "flat", "uv")
+# Flat snapshots record no dependency graph, so every pin they list is "unknown".
+ROLES = ("direct", "transitive", "unknown")
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,16 @@ class Snapshot:
         if self.direct_dependencies is None:
             return "unknown"
         return "direct" if name in self.direct_dependencies else "transitive"
+
+    def listing(self, roles=None) -> tuple[tuple[str, str, str], ...]:
+        """Sorted (name, version, role) rows; flat snapshots only have unknown roles."""
+        selected = ROLES if not roles else frozenset(roles)
+        rows = []
+        for name in sorted(self.pins):
+            role = self.role(name)
+            if role in selected:
+                rows.append((name, self.pins[name], role))
+        return tuple(rows)
 
     def dependency_paths(self, name: str):
         """Yield one shortest path through each parent reachable without the target."""
