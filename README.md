@@ -129,7 +129,13 @@ This reads installed distribution metadata without importing the packages.
 It writes sorted, normalized names and preserves the recorded version spelling.
 Duplicate normalized names or invalid flat pins stop capture before any pins
 are printed. Check the exit status before using the file. Inspect the result
-for tooling such as pip and DepBisect itself. Flat pins do not record the
+for tooling such as pip and DepBisect itself. To leave named bootstrap
+packages out of the pins, repeat `--exclude NAME`, for example
+`python -m depbisect capture --exclude pip --exclude setuptools > good.txt`.
+Names are matched after the same normalization as captured pins, so spelling
+and case differences do not matter, and excluding a package that is not
+installed changes nothing. Without `--exclude`, every captured distribution
+is listed, including pip, setuptools and wheel. Flat pins do not record the
 interpreter, platform, package sources, editable paths, hashes or build options.
 
 ## Real project

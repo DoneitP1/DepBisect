@@ -246,7 +246,7 @@ _UV_PROJECTION_NOTE = (
 )
 
 
-def _capture():
+def _capture(excluded=()):
     from importlib.metadata import distributions
     from .core import DIST_NAME, PIN, read_pins
 
@@ -264,9 +264,12 @@ def _capture():
         lines.append(line)
 
     # Apply the same version and duplicate checks as diff before printing any pins.
+    # Exclusions are already canonical package names; absent names match nothing.
     pins = read_pins(Path("installed metadata"), data="\n".join(lines).encode("utf-8"))
+    excluded = set(excluded)
     for name, version in sorted(pins.items()):
-        print(f"{name}=={version}")
+        if name not in excluded:
+            print(f"{name}=={version}")
 
 
 def _probe_one(parser, args, extra):
@@ -538,7 +541,9 @@ def _run(argv):
         split = argv.index("--")
         extra = argv[split+1:]
         argv = argv[:split]
-    sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
+    p = sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
+    p.add_argument("--exclude", action="append", default=[], type=_package_name, metavar="NAME",
+                   help="omit this package from the captured pins (repeatable)")
     args = parser.parse_args(argv)
     if getattr(args, "report_version", None) is not None and not args.json:
         parser.error("--report-version requires --json")
@@ -546,7 +551,7 @@ def _run(argv):
         if extra:
             parser.error("unexpected arguments after --")
         try:
-            _capture()
+            _capture(args.exclude)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
         return 0
