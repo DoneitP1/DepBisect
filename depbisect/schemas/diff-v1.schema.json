@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DepBisect diff report v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "mode",
+    "report"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "mode": {
+      "const": "diff"
+    },
+    "report": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/change"
+          }
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/edge"
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "change": {
+      "type": "object",
+      "required": [
+        "name",
+        "before",
+        "after"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "before": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "after": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "before_role": {
+          "enum": [
+            "direct",
+            "transitive",
+            "absent",
+            "unknown"
+          ]
+        },
+        "after_role": {
+          "enum": [
+            "direct",
+            "transitive",
+            "absent",
+            "unknown"
+          ]
+        }
+      },
+      "dependentRequired": {
+        "before_role": [
+          "after_role"
+        ],
+        "after_role": [
+          "before_role"
+        ]
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": [
+        "parent",
+        "child",
+        "change"
+      ],
+      "properties": {
+        "parent": {
+          "type": "string"
+        },
+        "child": {
+          "type": "string"
+        },
+        "change": {
+          "enum": [
+            "added",
+            "removed"
+          ]
+        }
+      }
+    }
+  }
+}

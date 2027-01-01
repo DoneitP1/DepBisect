@@ -119,6 +119,21 @@ rejected instead of silently interpreted. Human-readable reasons, timing
 values and interpreter metadata are observations, not stable identifiers.
 Fixtures under `tests/fixtures/reports/` show representative version 1 results.
 
+Machine-readable JSON Schema (Draft 2020-12) documents are included in the
+source distribution and installed wheel under `depbisect/schemas/`:
+[`diff-v1.schema.json`](depbisect/schemas/diff-v1.schema.json),
+[`probe-v1.schema.json`](depbisect/schemas/probe-v1.schema.json), and
+[`bisect-v1.schema.json`](depbisect/schemas/bisect-v1.schema.json).
+Use the schema matching the expected mode, not the separate JSON error shape.
+The diff payload remains a list, including detailed and dependency-edge diffs.
+Additional fields are allowed to preserve version 1 compatibility. Schemas
+check structure and documented core field types; they do not verify semantic
+consistency (such as trial counts or snapshot provenance), nor do they replay
+any probes. No runtime dependency is required; consumers can validate with
+their own Draft 2020-12 validator. To run the optional schema tests locally
+with `jsonschema` installed, use
+`python -m unittest discover -s tests -p test_report_schemas.py`.
+
 ## Capture installed versions
 
 Run this with the Python interpreter for each environment, using a different

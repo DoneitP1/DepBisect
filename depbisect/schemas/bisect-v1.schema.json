@@ -1,0 +1,358 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DepBisect bisect report v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "mode",
+    "report"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "mode": {
+      "const": "bisect"
+    },
+    "report": {
+      "type": "object",
+      "required": [
+        "status",
+        "changes",
+        "trials",
+        "one_minimal",
+        "unknown_removals",
+        "budget_skipped_removals",
+        "boundary_evidence",
+        "runtime",
+        "inputs",
+        "summary",
+        "next_step"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "FOUND",
+            "PARTIAL",
+            "NO_CHANGES",
+            "BASELINE_NOT_PASSING",
+            "REGRESSION_NOT_REPRODUCED"
+          ]
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/change"
+          }
+        },
+        "trials": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/trial"
+          }
+        },
+        "one_minimal": {
+          "type": "boolean"
+        },
+        "unknown_removals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "budget_skipped_removals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "boundary_evidence": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime": {
+          "$ref": "#/$defs/runtime"
+        },
+        "inputs": {
+          "type": "object",
+          "required": [
+            "good_sha256",
+            "bad_sha256",
+            "good_snapshot",
+            "bad_snapshot"
+          ],
+          "properties": {
+            "good_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "bad_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "good_snapshot": {
+              "$ref": "#/$defs/snapshot"
+            },
+            "bad_snapshot": {
+              "$ref": "#/$defs/snapshot"
+            }
+          }
+        },
+        "summary": {
+          "$ref": "#/$defs/summary"
+        },
+        "next_step": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "change": {
+      "type": "object",
+      "required": [
+        "name",
+        "before",
+        "after"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "before": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "after": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "required": [
+        "format",
+        "packages",
+        "root_project",
+        "requires_python"
+      ],
+      "properties": {
+        "format": {
+          "enum": [
+            "flat",
+            "uv"
+          ]
+        },
+        "packages": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "root_project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requires_python": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "required": [
+        "depbisect_version",
+        "python_version",
+        "python_implementation",
+        "os",
+        "architecture",
+        "index_mode"
+      ],
+      "properties": {
+        "depbisect_version": {
+          "type": "string"
+        },
+        "python_version": {
+          "type": "string"
+        },
+        "python_implementation": {
+          "type": "string"
+        },
+        "os": {
+          "type": "string"
+        },
+        "architecture": {
+          "type": "string"
+        },
+        "index_mode": {
+          "enum": [
+            "offline",
+            "allow-index"
+          ]
+        },
+        "pass_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "fail_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "trial": {
+      "type": "object",
+      "required": [
+        "changes",
+        "outcome",
+        "reason",
+        "duration_seconds",
+        "phase",
+        "reason_code",
+        "phase_seconds"
+      ],
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/change"
+          }
+        },
+        "outcome": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "UNKNOWN"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "duration_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "phase": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase_seconds": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "candidate_changes",
+        "budget",
+        "probes",
+        "total_probe_seconds",
+        "outcomes",
+        "unknown_reasons"
+      ],
+      "properties": {
+        "candidate_changes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "budget": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "probes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_probe_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "outcomes": {
+          "type": "object",
+          "required": [
+            "PASS",
+            "FAIL",
+            "UNKNOWN"
+          ],
+          "properties": {
+            "PASS": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "FAIL": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "UNKNOWN": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "unknown_reasons": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "total_phase_seconds": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "time_budget_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "search_elapsed_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "time_budget_exhausted": {
+          "type": "boolean"
+        },
+        "repeats": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "remaining_budget": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

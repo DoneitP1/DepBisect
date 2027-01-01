@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Distribute Draft 2020-12 JSON Schemas for version 1 diff, probe and bisect reports.
+
 ## 0.6.0
 
 DepBisect expands reproducible dependency regression searches and adds static snapshot and wheelhouse checks, richer reports, and more flexible test environments. The distribution remains `depbisect-cli` and the command remains `depbisect`.
