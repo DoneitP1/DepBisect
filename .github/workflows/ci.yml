@@ -10,12 +10,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.10', '3.12']
+        python-version: ['3.10', '3.12', '3.13']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Verify Python interpreter and uv lock support
+        env:
+          EXPECTED_PYTHON: ${{ matrix.python-version }}
+        run: |
+          python - <<'PY'
+          import os, shutil, sys, venv
+          actual = f"{sys.version_info.major}.{sys.version_info.minor}"
+          expected = os.environ["EXPECTED_PYTHON"]
+          assert actual == expected, f"expected Python {expected}, got {actual}"
+          if sys.version_info >= (3, 11):
+              import tomllib
+              assert hasattr(tomllib, "loads")
+          print(
+              f"Python {sys.version.split()[0]} ready "
+              f"(venv={venv.__name__}, uv_cli={shutil.which('uv') or 'not-installed'})"
+          )
+          PY
       - run: python -m unittest discover -s tests -v
       - run: python demo/make_wheels.py
       - run: python -m depbisect bisect demo/good.txt demo/bad.txt --project demo/project --wheelhouse demo/wheelhouse --execute --test python test_regression.py
@@ -73,3 +90,88 @@ jobs:
           tar -xzf dist/depbisect_cli-*.tar.gz -C "$RUNNER_TEMP/sdist" --strip-components=1
           cd "$RUNNER_TEMP/sdist"
           python -m unittest discover -s tests -v
+  packaging-extra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Create isolated extras and base-only environments
+        run: |
+          python -m venv "$RUNNER_TEMP/with-pep440"
+          "$RUNNER_TEMP/with-pep440/bin/python" -m pip install '.[pep440]'
+          python -m venv "$RUNNER_TEMP/base-only"
+          "$RUNNER_TEMP/base-only/bin/python" -m pip install --no-deps .
+      - name: Run packaging-dependent tests with pep440 extra
+        env:
+          PIP_NO_INDEX: '1'
+          PIP_DISABLE_PIP_VERSION_CHECK: '1'
+        run: |
+          "$RUNNER_TEMP/with-pep440/bin/python" - <<'PY'
+          import unittest
+          import packaging
+          import packaging.version
+
+          print(f"Using packaging {packaging.__version__}")
+          loader = unittest.TestLoader()
+          suite = unittest.TestSuite([
+              loader.loadTestsFromName("tests.test_pep440"),
+              loader.loadTestsFromName("tests.test_wheelhouse_inventory"),
+              loader.loadTestsFromName("tests.test_snapshot_streams"),
+          ])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun > 0, "no tests were executed"
+          assert result.wasSuccessful(), "packaging-dependent tests failed"
+          assert not result.skipped, f"unexpected skipped tests: {result.skipped}"
+          PY
+      - name: Verify missing-extra diagnostics in isolated base install
+        env:
+          PIP_NO_INDEX: '1'
+          PIP_DISABLE_PIP_VERSION_CHECK: '1'
+        run: |
+          "$RUNNER_TEMP/base-only/bin/python" - <<'PY'
+          import importlib.util
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+
+          assert importlib.util.find_spec("packaging") is None, "packaging must not be installed in base-only venv"
+          cli = Path(os.environ["RUNNER_TEMP"]) / "base-only" / "bin" / "depbisect"
+
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              good = root / "good.txt"
+              bad = root / "bad.txt"
+              wheels = root / "wheels"
+              good.write_text("demo-lib==1.0\n", encoding="utf-8")
+              bad.write_text("demo-lib==1.0.0\n", encoding="utf-8")
+              wheels.mkdir()
+
+              plain = subprocess.run(
+                  [str(cli), "diff", str(good), str(bad)],
+                  cwd=root,
+                  capture_output=True,
+                  text=True,
+              )
+              assert plain.returncode == 0, plain.stderr
+
+              for args, expected in (
+                  (["diff", str(good), str(bad), "--pep440"], "--pep440 needs packaging; install depbisect-cli[pep440]"),
+                  (["check-wheelhouse", str(good), str(bad), "--wheelhouse", str(wheels)], "check-wheelhouse needs packaging; install depbisect-cli[pep440]"),
+              ):
+                  proc = subprocess.run(
+                      [str(cli), *args],
+                      cwd=root,
+                      capture_output=True,
+                      text=True,
+                  )
+                  assert proc.returncode == 2, f"{args}: expected exit 2, got {proc.returncode}: {proc.stderr}"
+                  assert expected in proc.stderr, f"{args}: expected {expected!r} in stderr, got {proc.stderr!r}"
+                  assert proc.stdout == "", f"{args}: expected empty stdout, got {proc.stdout!r}"
+                  print(f"Verified missing-extra diagnostic: {expected}")
+          PY

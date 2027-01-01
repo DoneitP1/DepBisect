@@ -4,16 +4,18 @@ import os
 import stat
 
 
-def inventory(good, bad, directory, report_unused=False):
+def inventory(good, bad, directory, report_unused=False, *, check_tags=False):
     """Return required pin records and their matching wheel filenames."""
     from .core import canonical
     try:
+        from packaging.tags import sys_tags
         from packaging.utils import InvalidWheelFilename, parse_wheel_filename
         from packaging.version import InvalidVersion, Version
     except ImportError:
         raise ValueError("check-wheelhouse needs packaging; install depbisect-cli[pep440]") from None
 
-    found, ignored = {}, []
+    supported = set(sys_tags()) if check_tags else None
+    found, compatible, ignored = {}, {}, []
     for path in sorted(directory.iterdir(), key=lambda entry: entry.name):
         if not path.name.lower().endswith(".whl"):
             continue
@@ -21,11 +23,14 @@ def inventory(good, bad, directory, report_unused=False):
             ignored.append(path.name)
             continue
         try:
-            name, version, _, _ = parse_wheel_filename(path.name)
+            name, version, _, tags = parse_wheel_filename(path.name)
         except InvalidWheelFilename:
             ignored.append(path.name)
             continue
-        found.setdefault((canonical(name), version), []).append(path.name)
+        key = canonical(name), version
+        found.setdefault(key, []).append(path.name)
+        if supported is not None and not supported.isdisjoint(tags):
+            compatible.setdefault(key, []).append(path.name)
 
     required = {}
     for side, pins in (("good", good), ("bad", bad)):
@@ -40,10 +45,16 @@ def inventory(good, bad, directory, report_unused=False):
 
     entries = []
     for key, entry in sorted(required.items(), key=lambda pair: pair[0]):
-        entries.append({**entry, "wheels": found.get(key, [])})
+        item = {**entry, "wheels": found.get(key, [])}
+        if check_tags:
+            item["compatible_wheels"] = compatible.get(key, [])
+        entries.append(item)
     missing = [entry for entry in entries if not entry["wheels"]]
     result = {"required": entries, "missing": missing, "ignored_wheel_filenames": ignored,
               "note": "Wheel filename presence only; compatibility and integrity have not been verified."}
+    if check_tags:
+        result["incompatible"] = [entry for entry in entries if entry["wheels"] and not entry["compatible_wheels"]]
+        result["note"] = "Checked filename tags for the running Python only. Wheel contents and integrity are unverified."
     if report_unused:
         # Valid wheel filenames that neither snapshot requires. Read-only:
         # these stale artifacts are reported, never modified or deleted.

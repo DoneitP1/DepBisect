@@ -23,7 +23,8 @@ CASES = {
 }
 
 
-def request(case, *, versioned, extra=(), more=()):
+def request(case, *, versioned, extra=(), more=(), json_output=True, save_report=None):
+    """Run one case; stdout is parsed only when JSON output was requested."""
     mode, outcomes, options, budget = CASES[case]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -33,7 +34,12 @@ def request(case, *, versioned, extra=(), more=()):
         args = [mode, str(good)]
         if mode != "probe":
             args.append(str(bad))
-        args.extend(["--json", *options, *more])
+        args.extend(options)
+        args.extend(more)
+        if json_output:
+            args.append("--json")
+        if save_report is not None:
+            args.extend(["--save-report", str(save_report)])
         if versioned:
             args.extend(["--report-version", "1"])
         if mode != "diff":
@@ -69,7 +75,9 @@ def request(case, *, versioned, extra=(), more=()):
             except SystemExit as exc:
                 exit_code = exc.code
         command = runner.call_args.args[3] if runner.called else None
-        return exit_code, json.loads(output.getvalue()), errors.getvalue(), command
+        stdout = output.getvalue()
+        observed = json.loads(stdout) if json_output else stdout
+        return exit_code, observed, errors.getvalue(), command
 
 
 def fixture_subset(test, wanted, actual):
@@ -165,6 +173,53 @@ class VersionedReportTests(unittest.TestCase):
                 with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
                     main(["summarize", str(target)])
                 self.assertEqual(caught.exception.code, 2)
+
+    def test_saved_report_is_versioned_without_json_stdout(self):
+        for case in ("probe-pass", "probe-fail", "probe-unknown",
+                     "bisect-found", "bisect-partial", "bisect-unknown"):
+            with self.subTest(case):
+                code, versioned, errors, _ = request(case, versioned=True)
+                with tempfile.TemporaryDirectory() as tmp:
+                    target = Path(tmp) / "run.json"
+                    saved_code, text, saved_errors, _ = request(
+                        case, versioned=True, json_output=False, save_report=target)
+                    saved = json.loads(target.read_text(encoding="utf-8"))
+                # Exit status and stderr evidence are unchanged by saving a report.
+                self.assertEqual((saved_code, saved_errors), (code, errors))
+                self.assertEqual(saved, versioned)
+                self.assertEqual(saved["schema_version"], 1)
+                # The terminal keeps its human-readable output instead of the report.
+                with self.assertRaises(ValueError):
+                    json.loads(text)
+                self.assertIn("Status:", text)
+
+    def test_saved_report_without_version_stays_legacy_without_json_stdout(self):
+        code, legacy, _, _ = request("bisect-found", versioned=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "run.json"
+            saved_code, text, _, _ = request("bisect-found", versioned=False,
+                                             json_output=False, save_report=target)
+            saved = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual((saved_code, saved), (code, legacy))
+        self.assertNotIn("schema_version", saved)
+        self.assertIn("FOUND", text)
+
+    def test_version_still_needs_a_json_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good, bad = root / "good.txt", root / "bad.txt"
+            good.write_bytes(b"removed==1\n")
+            bad.write_bytes(b"added==2\n")
+            out, err = io.StringIO(), io.StringIO()
+            with patch("depbisect.__main__.Runner") as runner, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    self.assertRaises(SystemExit) as caught:
+                main(["diff", str(good), str(bad), "--report-version", "1", "--json-errors"])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertEqual(set(json.loads(out.getvalue())), {"error"})
+            self.assertIn("report-version", json.loads(out.getvalue())["error"]["message"])
+            self.assertEqual(err.getvalue(), "")
+            runner.assert_not_called()
 
 
 if __name__ == "__main__":
