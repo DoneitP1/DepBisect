@@ -1,4 +1,5 @@
 import tempfile
+from itertools import product
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +13,47 @@ class Core(unittest.TestCase):
         self.assertEqual(apply(good,changes),bad)
         self.assertEqual([c.name for c in changes],["a","b","c"])
         self.assertEqual(good,{"a":"1","b":"1"})
+    def test_generated_snapshot_round_trips(self):
+        names = ("zeta", "alpha", "beta")
+        versions = (None, "1.0", "2.0rc1")
+        snapshots = [
+            {name: version for name, version in zip(names, values)
+             if version is not None}
+            for values in product(versions, repeat=len(names))
+        ]
+
+        for good, bad in product(snapshots, repeat=2):
+            with self.subTest(good=good, bad=bad):
+                good_items = list(good.items())
+                bad_items = list(bad.items())
+                expected = tuple(
+                    Change(name, good.get(name), bad.get(name))
+                    for name in sorted(names)
+                    if good.get(name) != bad.get(name)
+                )
+
+                changes = diff(good, bad)
+                self.assertEqual(changes, expected)
+                self.assertEqual(apply(good, changes), bad)
+                reverse = diff(bad, good)
+                self.assertEqual(
+                    reverse,
+                    tuple(Change(c.name, c.after, c.before) for c in expected),
+                )
+                self.assertEqual(apply(bad, reverse), good)
+                self.assertEqual(apply(apply(good, changes), reverse), good)
+
+                # Reverse either mapping's insertion order independently.
+                reversed_good = dict(reversed(good_items))
+                reversed_bad = dict(reversed(bad_items))
+                self.assertEqual(diff(reversed_good, bad), expected)
+                self.assertEqual(diff(good, reversed_bad), expected)
+                self.assertEqual(diff(reversed_good, reversed_bad), expected)
+
+                self.assertEqual(list(good.items()), good_items)
+                self.assertEqual(list(bad.items()), bad_items)
+                self.assertEqual(changes, expected)
+
     def test_pins(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)/"pins"
