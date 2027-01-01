@@ -580,7 +580,10 @@ dependency graph, one exact version per package, universal Python wheels
 (`py3-none-any` or `py2.py3-none-any`), and a simple Python lower bound
 (`>=3.11`, optionally with an upper bound, e.g. `>=3.11,<3.14`).
 If provided, a wheel's `size` must be a positive integer; it is not checked
-against the artifact itself.
+against the artifact itself. Repeated wheel records for one artifact filename
+must agree: identical repeats collapse into one record, distinct alternative
+wheel filenames are all kept, and contradictory hashes for the same artifact
+are rejected as ambiguous.
 The virtual root is excluded from the package pins. The project directory is
 copied for testing rather than installed automatically.
 

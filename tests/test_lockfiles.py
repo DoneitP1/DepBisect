@@ -18,6 +18,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 GOOD = FIXTURES / "good.uv.lock"
 BAD = FIXTURES / "bad.uv.lock"
 ROOT = Path(__file__).resolve().parents[1]
+CERTIFI_WHEEL_HASH = "f6c12493cfb1b06ba2ff328595af9350c65d6644968e5d3a2ffd78699af217a5"
 
 
 class SnapshotProvenance(unittest.TestCase):
@@ -219,6 +220,49 @@ class UvLockTests(unittest.TestCase):
                 self.assertIn(old, self.good_text)
                 with self.assertRaisesRegex(ValueError, message):
                     self.parse_mutated(self.good_text.replace(old, new, 2 if old == "sha256:" else 1))
+
+    def test_identical_repeated_wheel_records_collapse(self):
+        block = self.certifi_wheels_block()
+        record = block[len("wheels = [\n"):-len("]\n")]
+        repeated = self.good_text.replace(block, "wheels = [\n" + record + record + "]\n", 1)
+        snapshot = self.parse_mutated(repeated)
+        self.assertEqual(snapshot, read_snapshot(GOOD))
+        self.assertEqual(
+            snapshot.wheel_hashes["certifi"],
+            (("certifi-2025.8.3-py3-none-any.whl", CERTIFI_WHEEL_HASH),),
+        )
+
+    def test_conflicting_hashes_for_one_artifact_are_rejected(self):
+        block = self.certifi_wheels_block()
+        record = block[len("wheels = [\n"):-len("]\n")]
+        # Same artifact filename, different digest: the lock authorizes no single artifact.
+        conflicting = self.good_text.replace(
+            block,
+            "wheels = [\n" + record + record.replace("sha256:" + CERTIFI_WHEEL_HASH, "sha256:" + "0" * 64) + "]\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "conflicting hashes for wheel"):
+            self.parse_mutated(conflicting)
+
+    def test_distinct_wheel_alternatives_are_retained(self):
+        block = self.certifi_wheels_block()
+        record = block[len("wheels = [\n"):-len("]\n")]
+        alternative = record.replace(
+            "certifi-2025.8.3-py3-none-any.whl", "certifi-2025.8.3-py2.py3-none-any.whl"
+        ).replace("sha256:" + CERTIFI_WHEEL_HASH, "sha256:" + "1" * 64)
+        both = self.good_text.replace(block, "wheels = [\n" + record + alternative + "]\n", 1)
+        snapshot = self.parse_mutated(both)
+        self.assertEqual(
+            snapshot.wheel_hashes["certifi"],
+            (
+                ("certifi-2025.8.3-py3-none-any.whl", CERTIFI_WHEEL_HASH),
+                ("certifi-2025.8.3-py2.py3-none-any.whl", "1" * 64),
+            ),
+        )
+
+    def certifi_wheels_block(self):
+        start = self.good_text.index("wheels = [", self.good_text.index('name = "certifi"'))
+        return self.good_text[start:self.good_text.index("\n]\n", start) + 3]
 
     def test_virtual_root_metadata_names_agree(self):
         original = read_snapshot(GOOD)
