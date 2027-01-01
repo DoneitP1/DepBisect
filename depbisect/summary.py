@@ -59,7 +59,13 @@ def _removals(unknown, skipped, names):
     return unknown, skipped
 
 
-def _disjoint(report, status, rows, unknown, skipped, candidates):
+def _validate_failure(changes, trials, repeats):
+    observed = [t["outcome"] for t in trials if t["changes"] == changes]
+    if len(observed) != repeats or set(observed) != {"FAIL"}:
+        raise ValueError
+
+
+def _disjoint(report, status, rows, unknown, skipped, candidates, repeats):
     if "disjoint_search" not in report:
         return []
     section = report["disjoint_search"]
@@ -93,6 +99,8 @@ def _disjoint(report, status, rows, unknown, skipped, candidates):
         if seen & group_rows.keys():
             raise ValueError
         seen |= group_rows.keys()
+        if parsed:
+            _validate_failure(group["changes"], report["trials"], repeats)
         parsed.append((group_rows, one_minimal, group_unknown, group_skipped))
     if len(seen) > candidates:
         raise ValueError
@@ -177,9 +185,7 @@ def _markdown(report):
     if bool(rows) != (status in ("FOUND", "PARTIAL")):
         raise ValueError
     if rows:
-        observed = [t["outcome"] for t in trials if t["changes"] == report["changes"]]
-        if len(observed) != repeats or set(observed) != {"FAIL"}:
-            raise ValueError
+        _validate_failure(report["changes"], trials, repeats)
 
     unknown, skipped = _removals(
         report["unknown_removals"], report["budget_skipped_removals"], rows.keys()
@@ -205,7 +211,7 @@ def _markdown(report):
         checks = [f"- UNKNOWN without `{name}`" for name in sorted(unknown)]
         checks += [f"- Budget exhausted before removing `{n}`" for n in sorted(skipped)]
         lines.append("\n".join(checks))
-    lines.extend(_disjoint(report, status, rows, unknown, skipped, candidates))
+    lines.extend(_disjoint(report, status, rows, unknown, skipped, candidates, repeats))
     if summary.get("time_budget_exhausted") is True:
         lines.append("Search time budget exhausted; incomplete repeat groups are UNKNOWN.")
     if repeats > 1:

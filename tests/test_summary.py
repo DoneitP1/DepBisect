@@ -148,11 +148,11 @@ class DisjointSummary(unittest.TestCase):
         selected = {change.name for change in changes}
         return Outcome.FAIL if {"a", "b"} <= selected or {"c", "d"} <= selected else Outcome.PASS
 
-    def report(self, *, budget=64, seconds=None, oracle=None):
+    def report(self, *, budget=64, seconds=None, oracle=None, repeats=1):
         oracle = oracle or self.independent
         args = ["bisect", str(self.good), str(self.bad), "--project", str(self.root),
                 "--wheelhouse", str(self.root), "--execute", "--find-disjoint",
-                "--budget", str(budget), "--json", "--test", "python"]
+                "--budget", str(budget), "--repeats", str(repeats), "--json", "--test", "python"]
         if seconds is None:
             def probe(changes):
                 return oracle(changes), "fixture"
@@ -329,3 +329,27 @@ class DisjointSummary(unittest.TestCase):
                 report = copy.deepcopy(base)
                 change(report)
                 reject(report)
+
+        for repeats in (1, 2):
+            verified = self.report(repeats=repeats)
+            self.assertIn("Verified 1-minimal.", self.render(verified))
+            group = verified["disjoint_search"]["groups"][1]
+            matching = [i for i, trial in enumerate(verified["trials"])
+                        if trial["changes"] == group["changes"]]
+            self.assertEqual(len(matching), repeats)
+            for case in ("missing", "passing", "incomplete", "mixed"):
+                if repeats == 1 and case in ("incomplete", "mixed"):
+                    continue
+                with self.subTest(repeats=repeats, evidence=case):
+                    report = copy.deepcopy(verified)
+                    trials = report["trials"]
+                    counts = report["summary"]["outcomes"]
+                    indices = matching if case in ("missing", "passing") else matching[:1]
+                    for i in indices:
+                        if case in ("missing", "incomplete"):
+                            trials[i]["changes"] = []
+                        else:
+                            trials[i]["outcome"] = "PASS"
+                            counts["FAIL"] -= 1
+                            counts["PASS"] += 1
+                    reject(report)
