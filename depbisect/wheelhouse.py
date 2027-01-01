@@ -1,7 +1,10 @@
 """Static inventory and optional byte integrity checks for local wheels."""
 import hashlib
 import os
+import re
 import stat
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def inventory(good, bad, directory, report_unused=False, *, check_tags=False):
@@ -118,3 +121,81 @@ def verify_hashes(report, good, bad, directory):
                            "status": status, "artifacts": artifacts})
     return {"packages": checks, "verified": all(check["status"] == "MATCH" for check in checks),
             "note": "Byte comparison against exact locked wheel filenames only; compatibility and authenticity are not verified."}
+
+
+def _validate_basename(filename):
+    if (
+        not isinstance(filename, str)
+        or not filename
+        or filename == "."
+        or "/" in filename
+        or "\\" in filename
+        or ":" in filename
+        or ".." in filename
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in filename)
+    ):
+        raise ValueError(f"invalid locked wheel filename: {filename!r}")
+
+
+def _merged_manifest_entry(existing, side, name, version, filename, sha256):
+    _validate_basename(filename)
+    if not isinstance(sha256, str) or not _SHA256.fullmatch(sha256):
+        raise ValueError(f"{name} has invalid wheel hash metadata")
+    if existing is None:
+        return {
+            "name": name,
+            "version": version,
+            "filename": filename,
+            "sha256": sha256,
+            "snapshots": [side],
+        }
+    if (existing["name"], existing["version"]) != (name, version):
+        raise ValueError(
+            f"conflicting package or version for wheel {filename!r}: "
+            f"{existing['name']}=={existing['version']} vs {name}=={version}"
+        )
+    if existing["sha256"] != sha256:
+        raise ValueError(f"conflicting hashes for wheel {filename!r}")
+    snapshots = existing["snapshots"] if side in existing["snapshots"] else [*existing["snapshots"], side]
+    return {**existing, "snapshots": snapshots}
+
+
+def wheel_manifest(good, bad):
+    """Build a static, URL-free manifest of locked wheel basenames and SHA-256 digests."""
+    from .core import canonical
+    from .lockfiles import validate_pair
+
+    if any(snapshot.format != "uv" or snapshot.wheel_hashes is None for snapshot in (good, bad)):
+        raise ValueError("wheel manifest requires two supported uv locks")
+    validate_pair(good, bad)
+
+    by_filename = {}
+    for side, snapshot in (("good", good), ("bad", bad)):
+        if set(snapshot.wheel_hashes) != set(snapshot.pins):
+            raise ValueError("wheel manifest requires complete locked wheel metadata")
+        for raw_name, entries in snapshot.wheel_hashes.items():
+            name = canonical(raw_name)
+            if not entries or isinstance(entries, (str, bytes)):
+                raise ValueError(f"{name} has no locked wheel")
+            version = snapshot.pins[raw_name]
+            for entry in entries:
+                if not isinstance(entry, tuple) or len(entry) != 2:
+                    raise ValueError(f"{name} has invalid wheel hash metadata")
+                filename, sha256 = entry
+                by_filename[filename] = _merged_manifest_entry(
+                    by_filename.get(filename), side, name, version, filename, sha256
+                )
+
+    artifacts = sorted(
+        by_filename.values(),
+        key=lambda item: (item["name"], item["version"], item["filename"]),
+    )
+    return {
+        "note": (
+            "Static manifest of locked wheel basenames and SHA-256 digests from supported uv locks; "
+            "source URLs are omitted and nothing was downloaded."
+        ),
+        "root_project": good.root_project,
+        "requires_python": good.requires_python,
+        "artifacts": artifacts,
+    }

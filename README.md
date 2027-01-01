@@ -279,6 +279,27 @@ comparison to the supplied locks, not proof of wheel compatibility, lock
 authenticity, or successful installation. No wheels are downloaded, extracted,
 installed or executed.
 
+Before preparing an offline wheelhouse from two supported uv locks, export a
+deterministic JSON manifest of the locked wheel basenames and SHA-256 digests:
+
+```bash
+depbisect export-wheel-manifest good.uv.lock bad.uv.lock -o wheel-manifest.json
+```
+
+The manifest reports top-level `note`, `root_project`, `requires_python`,
+`inputs` (`good_sha256` and `bad_sha256`), and `artifacts`, where each artifact
+records `name`, `version`, `filename`, `sha256` and `snapshots` (`["good"]`,
+`["bad"]` or `["good", "bad"]`), sorted deterministically without downloading
+or emitting source URLs. Both locks must share the same root project,
+`requires-python` range and artifact hashes for any shared filename. Omit
+`-o`/`--output` (or add `--json`) to print the JSON manifest on stdout. When
+`-o` is given, DepBisect validates the inputs before checking the new output
+path and writes UTF-8 JSON without overwriting existing files or symlinks (or
+prints the artifact count and manifest SHA-256 when `--json` is omitted).
+Format overrides (`--input-format`, `--good-format`, `--bad-format`), one
+explicit-format stdin snapshot (`-`), and `--json-errors` work the same way as
+`diff` and `check-wheelhouse`.
+
 You can opt into network-backed package installation with `--allow-index`;
 default installation is offline and only prebuilt wheels are accepted.
 `--json` emits trials, result, source snapshot SHA-256 hashes, package counts,
