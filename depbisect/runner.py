@@ -1,5 +1,6 @@
 """Fresh venv and isolated working directory per candidate (not security sandbox)."""
 import json
+import math
 import os
 import pathlib
 import shutil
@@ -179,15 +180,31 @@ class ExitCodePolicy:
         return {"pass_codes": sorted(self.passed), "fail_codes": sorted(self.failed)}
 
 
+# Phases whose subprocess can have its own timeout, in the order they run.
+TIMEOUT_PHASES = ("install", "dependency_check", "test")
+
+
+def _phase_timeouts(overrides):
+    for phase, seconds in overrides.items():
+        if phase not in TIMEOUT_PHASES:
+            raise ValueError(f"no separate timeout for phase {phase!r}")
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or \
+                not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError(f"{phase} timeout must be a finite number > 0")
+    return dict(overrides)
+
+
 class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
-                 *, project_subdir=None, python=None, deadline=None, exclude_dirs=(), exit_policy=None):
+                 *, project_subdir=None, python=None, deadline=None, exclude_dirs=(), exit_policy=None,
+                 phase_timeouts=None):
         self.python = python
         self.good = good
         self.project = project.resolve()
         self.wheelhouse = wheelhouse.resolve() if wheelhouse else None
         self.command = command
         self.timeout = timeout
+        self.phase_timeouts = _phase_timeouts(phase_timeouts or {})
         self.allow_index = allow_index
         self.project_subdir = project_subdir
         self.deadline = deadline
@@ -249,8 +266,9 @@ class Runner:
                 def run(args, *, cwd=work, deadline_only=False):
                     nonlocal budget_timeout
                     time_left = remaining()
-                    budget_timeout = time_left is not None and (deadline_only or time_left <= self.timeout)
-                    timeout = time_left if budget_timeout else self.timeout
+                    phase_timeout = self.phase_timeouts.get(phase, self.timeout)
+                    budget_timeout = time_left is not None and (deadline_only or time_left <= phase_timeout)
+                    timeout = time_left if budget_timeout else phase_timeout
                     code = subprocess.run(args, cwd=cwd, env=env,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                           timeout=timeout, check=False).returncode

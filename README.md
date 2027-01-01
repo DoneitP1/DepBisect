@@ -242,6 +242,20 @@ PASS/FAIL/UNKNOWN totals, grouped unknown reasons and an actionable next step. S
 `--budget` for maximum actual probe executions (default 64) and `--timeout` per
 subprocess (default 120 seconds).
 
+One limit rarely fits both a slow install and a quick test. `probe` and `bisect`
+accept a separate limit for each phase, and the others keep using `--timeout`:
+
+| Option | Phase |
+| --- | --- |
+| `--install-timeout SECONDS` | `install` |
+| `--dependency-check-timeout SECONDS` | `dependency_check` |
+| `--test-timeout SECONDS` | `test` |
+
+For example, `--timeout 30 --install-timeout 600` gives only the installation ten
+minutes. A value must be a finite number above 0. `--time-budget` still caps every
+phase, and a phase that reaches its limit is UNKNOWN with the reason code `timeout`,
+which never proves that a change set is minimal.
+
 Each trial records the elapsed time for one fresh probe, including environment
 setup, installation, dependency checks and the test command. In `--json`,
 `trials[].duration_seconds` and `summary.total_probe_seconds` are numeric seconds.
