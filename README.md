@@ -172,6 +172,9 @@ path such as `--python /opt/python3.12/bin/python` before `--test` on
 `probe` or `bisect`. Use `--test python` to run the environment's Python.
 DepBisect checks the executable after `--execute` and reports the selected
 runtime in `--json`. It never downloads Python or searches `PATH` for it.
+The interpreter needs the `venv` and `ensurepip` modules. If either is missing,
+DepBisect stops before the first probe. Debian and Ubuntu ship `ensurepip` in
+the separate `python3-venv` package.
 
 For both `bisect` and `probe`, pip reads `--wheelhouse` from its original path.
 If that directory is inside `--project`, each temporary project copy skips
