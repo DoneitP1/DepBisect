@@ -1,0 +1,174 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DepBisect probe report v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "mode",
+    "report"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "mode": {
+      "const": "probe"
+    },
+    "report": {
+      "type": "object",
+      "required": [
+        "status",
+        "reason",
+        "phase",
+        "reason_code",
+        "probes",
+        "duration_seconds",
+        "phase_seconds",
+        "inputs",
+        "runtime"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "UNKNOWN"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "phase": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "probes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duration_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "phase_seconds": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "inputs": {
+          "type": "object",
+          "required": [
+            "snapshot_sha256",
+            "snapshot"
+          ],
+          "properties": {
+            "snapshot_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/snapshot"
+            }
+          }
+        },
+        "runtime": {
+          "$ref": "#/$defs/runtime"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "snapshot": {
+      "type": "object",
+      "required": [
+        "format",
+        "packages",
+        "root_project",
+        "requires_python"
+      ],
+      "properties": {
+        "format": {
+          "enum": [
+            "flat",
+            "uv"
+          ]
+        },
+        "packages": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "root_project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requires_python": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "required": [
+        "depbisect_version",
+        "python_version",
+        "python_implementation",
+        "os",
+        "architecture",
+        "index_mode"
+      ],
+      "properties": {
+        "depbisect_version": {
+          "type": "string"
+        },
+        "python_version": {
+          "type": "string"
+        },
+        "python_implementation": {
+          "type": "string"
+        },
+        "os": {
+          "type": "string"
+        },
+        "architecture": {
+          "type": "string"
+        },
+        "index_mode": {
+          "enum": [
+            "offline",
+            "allow-index"
+          ]
+        },
+        "pass_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "fail_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

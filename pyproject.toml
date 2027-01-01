@@ -23,4 +23,7 @@ Issues = "https://github.com/DoneitP1/DepBisect/issues"
 depbisect = "depbisect.__main__:main"
 
 [tool.setuptools]
-packages = ["depbisect"]
+packages = ["depbisect", "depbisect.schemas"]
+
+[tool.setuptools.package-data]
+"depbisect.schemas" = ["*.json"]
