@@ -227,6 +227,19 @@ compatibility, artifact integrity, or a successful install. Exit 0 means
 all required names/versions have matching filenames, 1 means missing
 pairs, and 2 means invalid input.
 
+Add `--report-unused` to list valid wheel filenames that neither snapshot
+requires, such as stale artifacts left in the local wheelhouse:
+
+```bash
+depbisect check-wheelhouse good.txt bad.txt --wheelhouse ./wheels --report-unused --json
+```
+
+The opt-in `unused_wheel_filenames` field is sorted and kept separate from
+`ignored_wheel_filenames`, which holds invalid wheel names and non-regular
+entries. Unused wheels are only reported: they are never modified, moved or
+deleted, and they do not change the exit code. The default JSON schema is
+unchanged when the option is omitted.
+
 When both snapshots are supported uv locks, optionally compare local wheel
 bytes against their recorded SHA-256 digests:
 

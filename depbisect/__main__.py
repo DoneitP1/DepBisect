@@ -358,7 +358,8 @@ def _check_wheelhouse(parser, args, extra):
     good, _ = _load_cli_snapshot(parser, args.good, good_format)
     bad, _ = _load_cli_snapshot(parser, args.bad, bad_format)
     validate_pair(good, bad)
-    report = inventory(good.pins, bad.pins, args.wheelhouse)
+    report = inventory(good.pins, bad.pins, args.wheelhouse,
+                       report_unused=args.report_unused)
     if args.verify_hashes:
         report["integrity"] = verify_hashes(report, good, bad, args.wheelhouse)
         report["note"] = "Filename inventory with locked SHA-256 byte checks; see integrity for results."
@@ -371,6 +372,10 @@ def _check_wheelhouse(parser, args, extra):
             print(f"{entry['name']}=={entry['version']} ({', '.join(entry['snapshots'])})")
         if report["ignored_wheel_filenames"]:
             print(f"Ignored wheel filenames: {len(report['ignored_wheel_filenames'])}")
+        if "unused_wheel_filenames" in report:
+            print(f"Unused wheel filenames: {len(report['unused_wheel_filenames'])}")
+            for filename in report["unused_wheel_filenames"]:
+                print(f"  {filename}")
         if args.verify_hashes:
             integrity = report["integrity"]
             print(integrity["note"])
@@ -538,6 +543,9 @@ def _run(argv):
     p.add_argument("--bad-format", choices=INPUT_FORMATS)
     p.add_argument("--verify-hashes", action="store_true",
                    help="verify local wheel bytes against SHA-256 in two supported uv locks")
+    p.add_argument("--report-unused", "--report-unused-wheels", dest="report_unused",
+                   action="store_true",
+                   help="list valid wheel filenames not required by either snapshot without deleting them")
     p.add_argument("--json", action="store_true")
     _add_json_errors(p)
     p = sub.add_parser("validate", help="check one snapshot without executing anything")
