@@ -4,6 +4,9 @@
 
 - Add `bisect --scan-masked` to explore intermediate failures when the
   selected update passes, reporting incomplete subset evidence (#129).
+- Add opt-in `explain --json` for the normalized target, root project and
+  ordered dependency paths; the default text output and exit codes are
+  unchanged.
 
 ## 0.5.0
 

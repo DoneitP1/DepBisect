@@ -687,6 +687,24 @@ normalized name. Paths never repeat a package, even in cycles. A direct
 dependency can also appear through other parents. The command exits with
 code 0 on success and 2 for an absent dependency or invalid lock.
 
+Add `--json` for the same paths as one object: the normalized `target`, the
+virtual `root` project and the ordered `paths`, each listed from the root to
+the target. The order matches the text output, and errors still go to stderr.
+
+```console
+$ python -m depbisect explain tests/fixtures/good.uv.lock idna --json
+{
+  "target": "idna",
+  "root": "depbisect-lock-example",
+  "paths": [
+    [
+      "depbisect-lock-example",
+      "idna"
+    ]
+  ]
+}
+```
+
 ### Reproduce a real-package behavior change
 
 The checked-in fixtures are uv 0.13.15 lockfiles generated from public PyPI
