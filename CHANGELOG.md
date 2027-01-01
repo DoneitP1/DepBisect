@@ -4,6 +4,9 @@
 
 - Add `bisect --scan-masked` to explore intermediate failures when the
   selected update passes, reporting incomplete subset evidence (#129).
+- Add opt-in `diff --package NAME` and `diff --change-kind KIND` selectors for
+  static diffs. Default output and ordering are unchanged; `--fail-on-changes`
+  exits 1 only when a change survives the filters.
 
 ## 0.5.0
 

@@ -64,6 +64,17 @@ def diff(good, bad) -> tuple[Change, ...]:
                  for name in sorted(good.keys() | bad.keys())
                  if good.get(name) != bad.get(name))
 
+# Kinds for --change-kind, decided by which side of the diff has a pin.
+CHANGE_KINDS = ("added", "removed", "changed")
+
+def change_kind(change: Change) -> str:
+    """Classify one diff entry: only one side pinned, or both pinned."""
+    if change.before is None:
+        return "added"
+    if change.after is None:
+        return "removed"
+    return "changed"
+
 def apply(good, changes) -> dict[str, str]:
     pins = dict(good)
     for change in changes:

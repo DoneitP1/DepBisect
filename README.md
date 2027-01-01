@@ -643,6 +643,29 @@ for identical snapshots, 1 for differences, or 2 for invalid input. With
 `--detailed`, role-only changes also count as differences. Text and JSON
 output are unchanged, and without the flag a successful diff still exits 0.
 
+Use `diff --package NAME` and `diff --change-kind KIND` to review only the part
+of a large snapshot you care about:
+
+```bash
+python -m depbisect diff good.txt bad.txt --package lib-x --change-kind changed
+```
+
+`--package` is repeatable and matched after the same normalization as snapshot
+names, so case and spelling differences do not matter. `--change-kind` accepts
+`added` (pinned only in the bad snapshot), `removed` (pinned only in the good
+snapshot) and `changed` (pinned on both sides, including a `--detailed`
+role-only change), and is repeatable as well. Repeated values of one selector
+are a union; the two selectors are combined, and the original order is kept.
+Without the flags, text and JSON output are exactly as before. Both selectors
+work with `--detailed`, with `--json` (including `--report-version 1`), and
+with `--pep440`, where version equivalence is applied first. `--edges` reports
+relationships rather than packages, so combining it with these selectors is an
+input error.
+
+Filters only change what is reported: `--fail-on-changes` exits 1 when the
+filtered diff still contains a change and 0 when the selection is empty. An
+empty selection prints `No dependency changes` (JSON `[]`) and exits 0.
+
 The parser accepts uv lock version 1, revisions 0–5, for a **single virtual root
 project** using the public PyPI registry. It requires a complete reachable
 dependency graph, one exact version per package, universal Python wheels

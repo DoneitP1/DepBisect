@@ -9,7 +9,17 @@ import sys
 from time import monotonic
 from collections import Counter
 from . import __version__
-from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
+from .core import (
+    CHANGE_KINDS,
+    DIST_NAME,
+    Outcome,
+    SearchDeadline,
+    apply,
+    canonical,
+    change_kind,
+    diff,
+    isolate,
+)
 from .lockfiles import (
     INPUT_FORMATS,
     _decode_snapshot,
@@ -134,6 +144,16 @@ def _with_progress(probe, budget, deadline=None):
         return observation
 
     return run
+
+
+def _selected_changes(changes, packages, kinds):
+    """Keep only requested packages and change kinds, in the original order."""
+    if not packages and not kinds:
+        return changes
+    wanted = set(packages)
+    return tuple(change for change in changes
+                 if (not wanted or change.name in wanted)
+                 and (not kinds or change_kind(change) in kinds))
 
 
 def _pep440_changes(good, bad, changes, detailed):
@@ -515,6 +535,11 @@ def _run(argv):
                            help="show dependency roles on each side (unknown for flat pins)")
             p.add_argument("--fail-on-changes", action="store_true",
                            help="exit 1 if differences are found (0 identical, 2 invalid input)")
+            p.add_argument("--package", action="append", default=[], type=_package_name, metavar="NAME",
+                           help="only show changes for this package (repeatable)")
+            p.add_argument("--change-kind", action="append", default=[], choices=CHANGE_KINDS,
+                           dest="change_kind", metavar="KIND",
+                           help="only show added, removed or changed packages (repeatable)")
         if name == "bisect":
             p.add_argument("--project", type=Path, required=True)
             p.add_argument("--project-subdir", metavar="DIR",
@@ -600,8 +625,8 @@ def _run(argv):
     p.add_argument("--exclude", action="append", default=[], type=_package_name, metavar="NAME",
                    help="omit this package from the captured pins (repeatable)")
     args = parser.parse_args(argv)
-    if args.mode == "diff" and args.edges and (args.detailed or args.pep440):
-        parser.error("--edges cannot be combined with --detailed or --pep440")
+    if args.mode == "diff" and args.edges and (args.detailed or args.pep440 or args.package or args.change_kind):
+        parser.error("--edges cannot be combined with --detailed, --pep440, --package or --change-kind")
     if getattr(args, "report_version", None) is not None and not args.json:
         parser.error("--report-version requires --json")
     if args.mode == "capture":
@@ -666,6 +691,7 @@ def _run(argv):
                 parser.error("unexpected test arguments")
             if args.pep440:
                 changes = _pep440_changes(good_snapshot, bad_snapshot, changes, args.detailed)
+            changes = _selected_changes(changes, args.package, args.change_kind)
             if args.json:
                 _emit_report(args, [asdict(c) for c in changes])
             else:
