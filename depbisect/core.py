@@ -168,7 +168,7 @@ def _validated_changes(changes) -> tuple[Change, ...]:
 
 def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1,
             deadline: SearchDeadline | None = None, find_disjoint: bool = False,
-            scan_masked: bool = False) -> Result:
+            scan_masked: bool = False, checkpoint=None) -> Result:
     """Find locally 1-minimal failing subsets under one shared search allowance."""
     if type(budget) is not int or budget < 2:
         raise ValueError("budget must be an integer >= 2")
@@ -183,6 +183,11 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
         key = tuple(candidate)
         if key in cache:
             return cache[key]
+        if checkpoint is not None and (deadline is None or deadline.remaining() > 0):
+            prior = checkpoint.lookup(key)
+            if prior in (Outcome.PASS, Outcome.FAIL):
+                cache[key] = prior
+                return prior
         # Reserve a complete repeat group; a partial group cannot establish an outcome.
         if budget - len(trials) < repeats:
             return Outcome.UNKNOWN
@@ -212,13 +217,19 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
         aggregate = (outcomes[0] if len(outcomes) == repeats and
                      all(o == outcomes[0] for o in outcomes) else Outcome.UNKNOWN)
         cache[key] = aggregate
+        if checkpoint is not None and aggregate in (Outcome.PASS, Outcome.FAIL):
+            checkpoint.save(key, aggregate)
         return aggregate
 
     def reduce_failure(changes):
         current = changes
         granularity = 2
-        while (len(current) >= 2 and len(trials) < budget and
-               (deadline is None or deadline.remaining() > 0)):
+        while len(current) >= 2:
+            # Reusing a saved complement costs no new attempts.
+            if len(trials) >= budget and (checkpoint is None or not checkpoint.pending):
+                break
+            if deadline is not None and deadline.remaining() <= 0:
+                break
             # Complement reduction catches multi-package interactions.
             size = (len(current) + granularity - 1) // granularity
             smaller = False
@@ -247,7 +258,7 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
                     current = candidate
                     break
                 if outcome == Outcome.UNKNOWN:
-                    # Only real probes populate the cache, including UNKNOWN results.
+                    # UNKNOWN is cached only for actual probes, never for skipped work.
                     if candidate in cache:
                         unknown.append(removed.name)
                     else:

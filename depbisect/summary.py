@@ -76,9 +76,21 @@ def _markdown(report):
         raise ValueError
     if bool(rows) != (status in ("FOUND", "PARTIAL")):
         raise ValueError
+    reused = report.get("reused_candidates", [])
+    if not isinstance(reused, list):
+        raise TypeError
+    for entry in reused:
+        _rows(entry["changes"])
+        if (entry["outcome"] not in ("PASS", "FAIL") or type(entry["attempts"]) is not int
+                or entry["attempts"] != repeats):
+            raise ValueError
     if rows:
         observed = [t["outcome"] for t in trials if t["changes"] == report["changes"]]
-        if len(observed) != repeats or set(observed) != {"FAIL"}:
+        prior = [c["outcome"] for c in reused if c["changes"] == report["changes"]]
+        if prior:
+            if observed or prior != ["FAIL"]:
+                raise ValueError
+        elif len(observed) != repeats or set(observed) != {"FAIL"}:
             raise ValueError
 
     unknown = report["unknown_removals"]
@@ -91,14 +103,16 @@ def _markdown(report):
     if len(set(removals)) != len(removals) or not set(removals) <= rows.keys():
         raise ValueError
 
-    if not trials:
+    if not trials and not reused:
         if status != "BASELINE_NOT_PASSING":
             raise ValueError
         note = "No baseline attempt was recorded."
-    elif status == "REGRESSION_NOT_REPRODUCED" and len(trials) == repeats:
+    elif status == "REGRESSION_NOT_REPRODUCED" and len(trials) == repeats and not reused:
         note = "No attempt on the changed snapshot was recorded."
 
     lines = [f"## DepBisect `{status}`", counts, note]
+    if reused:
+        lines.append(f"Reused {len(reused)} confirmed candidates from a checkpoint.")
     if "masked_scan" in report:
         scan = report["masked_scan"]
         attempted, unknown = scan["attempted"], scan["unknown"]
