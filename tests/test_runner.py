@@ -29,6 +29,8 @@ class RunnerTests(unittest.TestCase):
                     runner = Runner({"example": "1"}, project, selected, ["python", "test.py"], 10)
 
                     def check_copy(args, *, cwd, **kwargs):
+                        if args[1:4] == ["-I", "-m", "venv"]:
+                            return CompletedProcess(args, 0)
                         if "install" in args:
                             if selected is None:
                                 self.assertNotIn("--find-links", args)
@@ -40,8 +42,7 @@ class RunnerTests(unittest.TestCase):
                         self.assertEqual((cwd / "fixtures/wheels").exists(), selected != nested)
                         return CompletedProcess(args, 0)
 
-                    with patch("depbisect.runner.venv.EnvBuilder.create"), \
-                            patch("depbisect.runner.subprocess.run", side_effect=check_copy):
+                    with patch("depbisect.runner.subprocess.run", side_effect=check_copy):
                         self.assertEqual(runner(()), (Outcome.PASS, "test exit 0"))
                     self.assertEqual((nested / "sample.whl").read_bytes(), b"synthetic")
 
@@ -55,6 +56,8 @@ class RunnerTests(unittest.TestCase):
             runner = Runner({}, project, None, ["python", "test.py"], 10)
 
             def check_copy(args, *, cwd, **kwargs):
+                if args[1:4] == ["-I", "-m", "venv"]:
+                    return CompletedProcess(args, 0)
                 self.assertTrue((cwd / "test.py").is_file())
                 self.assertEqual((cwd / "scratch/keep.txt").read_text(), "keep")
                 self.assertEqual(list((cwd / "scratch").iterdir()),
@@ -62,7 +65,6 @@ class RunnerTests(unittest.TestCase):
                 return CompletedProcess(args, 0)
 
             with patch("depbisect.runner.tempfile.tempdir", str(scratch)), \
-                    patch("depbisect.runner.venv.EnvBuilder.create"), \
                     patch("depbisect.runner.subprocess.run", side_effect=check_copy):
                 self.assertEqual(runner(()), (Outcome.PASS, "test exit 0"))
 
@@ -79,8 +81,8 @@ class RunnerTests(unittest.TestCase):
                 ("dependency check", [ok, timeout]),
                 ("test command", [ok, ok, timeout]),
             ]:
-                with self.subTest(phase=phase), patch("depbisect.runner.venv.EnvBuilder.create"), \
-                        patch("depbisect.runner.subprocess.run", side_effect=results):
+                with self.subTest(phase=phase), \
+                        patch("depbisect.runner.subprocess.run", side_effect=[ok, *results]):
                     self.assertEqual(runner(()), (Outcome.UNKNOWN, f"{phase} timed out"))
 
     def test_phase_seconds_cover_only_the_phases_that_were_reached(self):
@@ -109,8 +111,7 @@ class RunnerTests(unittest.TestCase):
                 ticks = [t for i in range(4) for t in (100 * i, 100 * i + 2 ** i)]
                 with self.subTest(label), \
                         patch("depbisect.runner.copy_project"), \
-                        patch("depbisect.runner.venv.EnvBuilder.create", side_effect=setup_error), \
-                        patch("depbisect.runner.subprocess.run", side_effect=results), \
+                        patch("depbisect.runner.subprocess.run", side_effect=[setup_error or ok, *results]), \
                         patch("depbisect.runner.monotonic", side_effect=ticks):
                     result = Runner(snapshot, Path(tmp), None, ["python", "test.py"], 10)(())
                     self.assertEqual(result[1], reason)

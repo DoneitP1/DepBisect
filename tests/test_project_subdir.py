@@ -61,6 +61,8 @@ class ProjectSubdir(unittest.TestCase):
         phases = []
 
         def run_phase(command, *, cwd, check, **kwargs):
+            if command[1:4] == ["-I", "-m", "venv"]:
+                return subprocess.CompletedProcess(command, 0)
             if command[1:3] == ["-m", "pip"]:
                 phases.append(command[3])
                 self.assertTrue((cwd / "config.txt").is_file())
@@ -74,7 +76,6 @@ class ProjectSubdir(unittest.TestCase):
 
         # Stub the environment and pip, but execute check.py in the actual copy.
         with (
-            patch("depbisect.runner.venv.EnvBuilder.create"),
             patch_run(run_phase),
         ):
             for mode, status in (
@@ -107,6 +108,8 @@ class ProjectSubdir(unittest.TestCase):
         for scratch in (self.project / "scratch", self.package / "scratch"):
             phases = []
             def run_phase(command, *, cwd, check, **kwargs):
+                if command[1:4] == ["-I", "-m", "venv"]:
+                    return subprocess.CompletedProcess(command, 0)
                 if command[1:3] == ["-m", "pip"]:
                     phases.append(command[3])
                     self.assertTrue((cwd / "config.txt").is_file())
@@ -123,7 +126,6 @@ class ProjectSubdir(unittest.TestCase):
                 patch.dict(os.environ, {"TMPDIR": str(scratch), "TMP": str(scratch),
                                         "TEMP": str(scratch)}),
                 patch("depbisect.runner.tempfile.tempdir", None),
-                patch("depbisect.runner.venv.EnvBuilder.create"),
                 patch_run(run_phase),
                 contextlib.redirect_stdout(output),
             ):
@@ -136,7 +138,6 @@ class ProjectSubdir(unittest.TestCase):
         executable = os.path.join(".", "check.exe")
         run = Mock(return_value=subprocess.CompletedProcess([], 0))
         with (
-            patch("depbisect.runner.venv.EnvBuilder.create"),
             patch_run(run),
             contextlib.redirect_stdout(io.StringIO()),
         ):
@@ -153,11 +154,11 @@ class ProjectSubdir(unittest.TestCase):
             error = io.StringIO()
             with (
                 self.subTest(subdir=subdir),
-                patch("depbisect.runner.venv.EnvBuilder.create") as create,
+                patch("depbisect.runner.subprocess.run") as run,
                 contextlib.redirect_stderr(error),
             ):
                 with self.assertRaises(SystemExit) as exc:
                     main(self.args("probe", subdir))
                 self.assertEqual(exc.exception.code, 2)
                 self.assertIn("--project-subdir must", error.getvalue())
-                create.assert_not_called()
+                run.assert_not_called()

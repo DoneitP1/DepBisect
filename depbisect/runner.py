@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 from time import monotonic
-import venv
 from .core import Outcome, apply
 
 EXCLUDED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".env",
@@ -246,10 +245,10 @@ class Runner:
                 venv_dir = root / "venv"
                 env = _environment(root, home)
 
-                def run(args, *, cwd=work, deadline_only=False):
+                def run(args, *, cwd=work):
                     nonlocal budget_timeout
                     time_left = remaining()
-                    budget_timeout = time_left is not None and (deadline_only or time_left <= self.timeout)
+                    budget_timeout = time_left is not None and time_left <= self.timeout
                     timeout = time_left if budget_timeout else self.timeout
                     code = subprocess.run(args, cwd=cwd, env=env,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -257,18 +256,12 @@ class Runner:
                     remaining()
                     return code
 
-                # Preserve selected Python and its existing per-phase timeout.
-                # For the default Python, only an opt-in deadline replaces
-                # in-process EnvBuilder with bounded venv subprocess creation.
-                if self.python is None and self.deadline is None:
-                    venv.EnvBuilder(with_pip=True, symlinks=os.name != "nt").create(venv_dir)
-                else:
-                    executable = self.python if self.python is not None else sys.executable
-                    if run([str(executable), "-I", "-m", "venv",
-                            "--copies" if os.name == "nt" else "--symlinks",
-                            str(venv_dir)], cwd=root, deadline_only=self.python is None):
-                        return ProbeResult(Outcome.UNKNOWN, "environment setup failed",
-                                           phase, "subprocess_error")
+                executable = self.python if self.python is not None else sys.executable
+                if run([str(executable), "-I", "-m", "venv",
+                        "--copies" if os.name == "nt" else "--symlinks",
+                        str(venv_dir)], cwd=root):
+                    return ProbeResult(Outcome.UNKNOWN, "environment setup failed",
+                                       phase, "subprocess_error")
                 bindir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
                 python = bindir / ("python.exe" if os.name == "nt" else "python")
                 env["PATH"] = str(bindir) + os.pathsep + os.defpath

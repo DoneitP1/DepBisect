@@ -240,7 +240,7 @@ default installation is offline and only prebuilt wheels are accepted.
 `--json` emits trials, result, source snapshot SHA-256 hashes, package counts,
 PASS/FAIL/UNKNOWN totals, grouped unknown reasons and an actionable next step. Set
 `--budget` for maximum actual probe executions (default 64) and `--timeout` per
-subprocess (default 120 seconds).
+subprocess, including virtual environment creation (default 120 seconds).
 
 Each trial records the elapsed time for one fresh probe, including environment
 setup, installation, dependency checks and the test command. In `--json`,

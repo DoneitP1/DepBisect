@@ -26,8 +26,8 @@ class ProbeCodes(unittest.TestCase):
 
     def report(self, args, calls, *, setup_error=None):
         out, err = io.StringIO(), io.StringIO()
-        with patch("depbisect.runner.venv.EnvBuilder.create", side_effect=setup_error), \
-                patch("depbisect.runner.subprocess.run", side_effect=calls), \
+        setup = setup_error or CompletedProcess([], 0)
+        with patch("depbisect.runner.subprocess.run", side_effect=[setup, *calls]), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = main([*args, "--project", str(self.root), "--wheelhouse", str(self.root),
                          "--execute", "--json", "--test", "python", "private.py"])
@@ -36,8 +36,9 @@ class ProbeCodes(unittest.TestCase):
 
     def test_runner_pair_survives_copy_and_pickle(self):
         runner = Runner({"example": "1"}, self.root, None, ["python", "test.py"], 10)
-        with patch("depbisect.runner.venv.EnvBuilder.create"), \
-                patch("depbisect.runner.subprocess.run", return_value=CompletedProcess([], 1)):
+        with patch("depbisect.runner.subprocess.run", side_effect=[
+            CompletedProcess([], 0), CompletedProcess([], 1),
+        ]):
             result = runner(())
         for restore in (copy.copy, copy.deepcopy, lambda pair: pickle.loads(pickle.dumps(pair))):
             with self.subTest(restore=restore):
@@ -93,7 +94,7 @@ class ProbeCodes(unittest.TestCase):
     def test_progress_keeps_each_trial_code(self):
         ok, failed = CompletedProcess([], 0), CompletedProcess([], 1)
         _, report = self.report(["bisect", str(self.good), str(self.bad), "--progress"],
-                                [ok, ok, ok, ok, failed])
+                                [ok, ok, ok, ok, ok, failed])
         self.assertEqual([(t["outcome"], t["phase"], t["reason_code"]) for t in report["trials"]],
                          [("PASS", "test", "test_passed"),
                           ("UNKNOWN", "dependency_check", "inconsistent_dependencies")])
