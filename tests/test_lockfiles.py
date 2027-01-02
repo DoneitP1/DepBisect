@@ -290,6 +290,20 @@ class UvLockTests(unittest.TestCase):
         self.assertEqual(self.parse_mutated(self.good_text[:offset] + metadata + self.good_text[offset:]),
                          read_snapshot(GOOD))
 
+    def test_conflicting_wheel_hashes_for_one_artifact_rejected(self):
+        url = ("https://files.pythonhosted.org/packages/e5/48/1549795ba7742c948d2ad169c1c8cdbae65bc450d6cd753d124b17c8cd32/"
+               "certifi-2025.8.3-py3-none-any.whl")
+        anchor = ('hash = "sha256:f6c12493cfb1b06ba2ff328595af9350c65d6644968e5d3a2ffd78699af217a5", '
+                  'size = 161216, upload-time = "2025-08-03T03:07:45.777Z" },')
+        self.assertIn(anchor, self.good_text)
+        conflicting = self.good_text.replace(
+            anchor, anchor + ' { url = "' + url + '", hash = "sha256:' + "b" * 64 + '" },', 1)
+        with self.assertRaisesRegex(ValueError, "conflicting hashes"):
+            self.parse_mutated(conflicting)
+        identical = self.good_text.replace(
+            anchor, anchor + ' { url = "' + url + '", hash = "sha256:' + "f6c12493cfb1b06ba2ff328595af9350c65d6644968e5d3a2ffd78699af217a5" + '" },', 1)
+        self.assertEqual(self.parse_mutated(identical).wheel_hashes, read_snapshot(GOOD).wheel_hashes)
+
     def test_invalid_toml_fails_closed(self):
         with self.assertRaisesRegex(ValueError, "invalid uv TOML"):
             self.parse_mutated(self.good_text + "\n[broken")
