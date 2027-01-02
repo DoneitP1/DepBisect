@@ -108,7 +108,11 @@ class InterpreterTests(unittest.TestCase):
         probe = ["probe", str(lock), "--execute", "--python", sys.executable]
         self.rejected(probe, "does not satisfy uv lock range")
         bad = self.root / "other.lock"
-        bad.write_text(lock.read_text().replace('version = "3.10"', 'version = "3.11"'))
+        bad.write_text(
+            lock.read_text()
+            .replace('version = "3.10"', 'version = "3.11"')
+            .replace("idna-3.10-py3-none-any.whl", "idna-3.11-py3-none-any.whl")
+        )
         args = ["bisect", str(lock), str(bad), "--python", sys.executable, "--execute"]
         self.rejected(args, "does not satisfy uv lock range")
         selected = [[3, 10, 8, "final"], "3.10.8", "CPython", "Linux", "aarch64", True]

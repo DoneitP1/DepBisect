@@ -24,13 +24,14 @@ source = {{ virtual = "." }}
 dependencies = [{edges(roots)}]
 """
     for name, version, dependencies in packages:
+        wheel_name = name.replace("-", "_")
         text += f"""
 [[package]]
 name = "{name}"
 version = "{version}"
 source = {{ registry = "https://pypi.org/simple" }}
 dependencies = [{edges(dependencies)}]
-wheels = [{{ url = "https://files.pythonhosted.org/{name}-{version}-py3-none-any.whl", hash = "sha256:{'0' * 64}" }}]
+wheels = [{{ url = "https://files.pythonhosted.org/{wheel_name}-{version}-py3-none-any.whl", hash = "sha256:{'0' * 64}" }}]
 """
     return text
 

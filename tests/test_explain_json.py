@@ -30,7 +30,7 @@ name = "{name}"
 version = "1"
 source = {{ registry = "https://pypi.org/simple" }}
 dependencies = [{edges(dependencies)}]
-wheels = [{{ url = "https://files.pythonhosted.org/{name}-1-py3-none-any.whl", hash = "sha256:{'0' * 64}" }}]
+wheels = [{{ url = "https://files.pythonhosted.org/{name.replace('-', '_')}-1-py3-none-any.whl", hash = "sha256:{'0' * 64}" }}]
 '''
     return text
 

@@ -13,15 +13,45 @@ PIN = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)==([A-Za-z0-9][A
 # Public and local version syntax from PEP 440, including the spellings that it normalizes.
 VERSION = re.compile(r"""
     v?
-    (?:[0-9]+!)?                                               # epoch
-    [0-9]+(?:\.[0-9]+)*                                        # release
-    (?:[-_.]?(?:alpha|a|beta|b|preview|pre|c|rc)[-_.]?[0-9]*)?  # pre-release
-    (?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?              # post-release
-    (?:[-_.]?dev[-_.]?[0-9]*)?                                 # development release
-    (?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?                        # local version
+    (?:(?P<epoch>[0-9]+)!)?                                                      # epoch
+    (?P<release>[0-9]+(?:\.[0-9]+)*)                                             # release
+    (?:[-_.]?(?P<pre_l>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<pre_n>[0-9]*))? # pre-release
+    (?:-(?P<post_n1>[0-9]+)|[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>[0-9]*))? # post-release
+    (?:[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>[0-9]*))?                             # development release
+    (?:\+(?P<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?                               # local version
 """, re.VERBOSE | re.IGNORECASE | re.ASCII)
+_PRE_LABELS = {"a": "a", "alpha": "a", "b": "b", "beta": "b", "c": "rc", "pre": "rc", "preview": "rc", "rc": "rc"}
+
 def canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
+
+def pep440_key(version: str):
+    """Return a canonical PEP 440 equivalence key, or None if version is invalid."""
+    match = VERSION.fullmatch(version)
+    if not match:
+        return None
+    epoch = int(match.group("epoch") or 0)
+    release = [int(part) for part in match.group("release").split(".")]
+    while release and release[-1] == 0:
+        release.pop()
+    pre_l = match.group("pre_l")
+    pre = (_PRE_LABELS[pre_l.lower()], int(match.group("pre_n") or 0)) if pre_l else None
+    post_n1, post_l = match.group("post_n1"), match.group("post_l")
+    if post_n1 is not None:
+        post = int(post_n1)
+    elif post_l is not None:
+        post = int(match.group("post_n2") or 0)
+    else:
+        post = None
+    dev_l = match.group("dev_l")
+    dev = int(match.group("dev_n") or 0) if dev_l else None
+    raw_local = match.group("local")
+    local = (
+        tuple(int(part) if part.isdigit() else part.lower() for part in re.split(r"[-_.]", raw_local))
+        if raw_local is not None
+        else None
+    )
+    return (epoch, tuple(release), pre, post, dev, local)
 
 def read_pins(path: Path, *, data: bytes | None = None) -> dict[str, str]:
     """Read explicit, platform-specific, flat name==version snapshots."""
