@@ -228,6 +228,21 @@ def _runtime(args, selected):
     }
 
 
+def _execution(args):
+    """Describe effective, non-secret controls for a saved execution report."""
+    execution = {
+        "timeout_seconds": args.timeout,
+        "exit_code_policy": _exit_policy(args).metadata(),
+    }
+    if args.mode == "bisect":
+        execution.update({
+            "budget": args.budget,
+            "repeats": args.repeats,
+            "time_budget_seconds": args.time_budget,
+        })
+    return execution
+
+
 def _phase_totals(trials):
     """Sum only phases reached by actual probes, including measured zeros."""
     samples = {}
@@ -312,6 +327,7 @@ def _probe_one(parser, args, extra):
         report["reproducibility_note"] = _UV_PROJECTION_NOTE
     if args.json or args.save_report is not None:
         report["runtime"] = _runtime(args, selected)
+        report["execution"] = _execution(args)
         _emit_report(args, report)
     if not args.json:
         print(f"Status: {outcome.value} | probes: 1 | probe time: {duration:.2f}s")
@@ -848,6 +864,7 @@ def _run(argv):
             report["scope"] = scope
         if args.json or args.save_report is not None:
             report["runtime"] = _runtime(args, selected)
+            report["execution"] = _execution(args)
         report["inputs"] = {
             "good_sha256": good_sha256,
             "bad_sha256": bad_sha256,
