@@ -410,7 +410,8 @@ aggregate outcome.
 Groups skipped for lack of budget have no entry in `repeated_candidates`.
 
 This is a consistency check, not statistical proof that a test is stable.
-The single-snapshot `probe` command still runs exactly once.
+The single-snapshot `probe` command also accepts opt-in `--repeats N` (default 1)
+for stability checks without searching or claiming minimality.
 
 ### Find failures hidden by a passing update
 
@@ -525,6 +526,20 @@ uv snapshot limits apply. For a flat snapshot named `.lock` or uv content
 with another suffix, select the parser using `--input-format flat` or
 `--input-format uv`, respectively. Installation is offline unless `--allow-index`
 is explicitly provided; the `--execute` opt-in remains required.
+
+To check stability on a single snapshot, add opt-in `--repeats N` (default `1`).
+Each attempt runs in a separate fresh environment and all `N` attempts execute
+using the same `UNANIMOUS`, `MIXED_OUTCOMES` and `UNKNOWN_ATTEMPT` aggregation
+rules as `bisect`. With `--repeats` greater than 1, `--json` adds `repeats`,
+`outcomes` (PASS/FAIL/UNKNOWN counts) and `trials` (each individual attempt),
+sets `probes` to the actual attempt count, sets `duration_seconds` to the sum
+of attempt durations, sets `phase_seconds` to the summed reached phase times,
+and sets top-level `phase` and `reason_code` to `null`. The exit code remains
+**0 for unanimous PASS, 1 for unanimous FAIL, or 2 for UNKNOWN (including mixed
+outcomes or any UNKNOWN attempt) or usage error**. Repeated single-snapshot
+probes are a stability check only and make no 1-minimality or causation claim,
+even when all attempts fail; use `bisect` to isolate changes and verify
+minimality.
 
 ### Errors as JSON
 

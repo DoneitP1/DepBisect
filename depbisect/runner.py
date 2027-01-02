@@ -95,6 +95,34 @@ print(json.dumps([sys.version_info[:4], platform.python_version(),
 """
 
 
+
+def _validate_temp_root(temp_root, project=None, wheelhouse=None):
+    """Validate an explicit writable directory for disposable probe subdirectories."""
+    if temp_root is None:
+        return None
+    message = "--temp-root must point to an existing writable directory"
+    try:
+        resolved = pathlib.Path(temp_root).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(message) from exc
+    if not resolved.is_dir():
+        raise ValueError(message)
+    if project is not None and (resolved == project or resolved.is_relative_to(project)):
+        raise ValueError("--temp-root cannot be inside --project")
+    if wheelhouse is not None and (
+        resolved == wheelhouse
+        or resolved.is_relative_to(wheelhouse)
+        or wheelhouse.is_relative_to(resolved)
+    ):
+        raise ValueError("--temp-root cannot overlap --wheelhouse")
+    try:
+        with tempfile.TemporaryDirectory(prefix="depbisect-check-", dir=resolved):
+            pass
+    except OSError as exc:
+        raise ValueError(message) from exc
+    return resolved
+
+
 def _environment(root, home):
     env = {"PATH": os.defpath, "HOME": str(home), "USERPROFILE": str(home),
            "PIP_CONFIG_FILE": os.devnull, "PIP_DISABLE_PIP_VERSION_CHECK": "1",
@@ -106,12 +134,13 @@ def _environment(root, home):
     return env
 
 
-def inspect_python(path, timeout):
+def inspect_python(path, timeout, *, temp_root=None):
     """Inspect a trusted local Python once, without searching PATH or echoing its output."""
     if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
         raise ValueError("--python must point to a local Python executable")
+    validated_temp_root = _validate_temp_root(temp_root)
     try:
-        with tempfile.TemporaryDirectory(prefix="depbisect-python-") as root:
+        with tempfile.TemporaryDirectory(prefix="depbisect-python-", dir=validated_temp_root) as root:
             result = subprocess.run(
                 [str(path), "-I", "-B", "-S", "-c", _PYTHON_INFO],
                 cwd=root, env=_environment(root, root), stdin=subprocess.DEVNULL,
@@ -212,7 +241,7 @@ class ExitCodePolicy:
 class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
                  *, project_subdir=None, python=None, deadline=None, exclude_dirs=(), exclude_files=(),
-                 exit_policy=None):
+                 exit_policy=None, temp_root=None):
         self.python = python
         self.good = good
         self.project = project.resolve()
@@ -225,6 +254,7 @@ class Runner:
         self.exit_policy = exit_policy if exit_policy is not None else ExitCodePolicy()
         self.exclude_dirs = _excluded_project_dirs(self.project, exclude_dirs)
         self.exclude_files = _excluded_project_files(self.project, exclude_files)
+        self.temp_root = _validate_temp_root(temp_root, self.project, self.wheelhouse)
         test_cwd = self._test_cwd(self.project)
         if any(test_cwd.is_relative_to(path) for path in self.exclude_dirs):
             raise ValueError("--project-subdir cannot be inside an --exclude-dir directory")
@@ -265,7 +295,7 @@ class Runner:
         try:
             remaining()
             # The timer stops before the directory is removed.
-            with tempfile.TemporaryDirectory(prefix="depbisect-") as root, timer:
+            with tempfile.TemporaryDirectory(prefix="depbisect-", dir=self.temp_root) as root, timer:
                 root = pathlib.Path(root).resolve()
                 work = root / "project"
                 copy_project(self.project, work, wheelhouse=self.wheelhouse, temporary_root=root,
