@@ -71,12 +71,39 @@ class ProbeCodes(unittest.TestCase):
             ([timeout], "install", "timeout", "UNKNOWN", "package installation timed out"),
             ([ok, timeout], "dependency_check", "timeout", "UNKNOWN", "dependency check timed out"),
             ([ok, ok, timeout], "test", "timeout", "UNKNOWN", "test command timed out"),
+            ([ok, ok, FileNotFoundError(2, "private error", "/private/oracle")], "test",
+             "test_command_not_found", "UNKNOWN", "test command executable not found"),
+            ([ok, ok, PermissionError(13, "private error", "/private/oracle")], "test",
+             "os_error", "UNKNOWN", "PermissionError"),
+            ([ok, ok, OSError(5, "private I/O error", "/private/oracle")], "test",
+             "os_error", "UNKNOWN", "OSError"),
+            ([FileNotFoundError(2, "private error", "/private/python")], "install",
+             "os_error", "UNKNOWN", "FileNotFoundError"),
+            ([ok, FileNotFoundError(2, "private error", "/private/python")], "dependency_check",
+             "os_error", "UNKNOWN", "FileNotFoundError"),
         ]:
             with self.subTest(reason=reason):
                 code, report = self.report(["probe", str(self.good)], calls)
                 self.assertEqual(code, {"PASS": 0, "FAIL": 1, "UNKNOWN": 2}[status])
                 self.assertEqual((report["status"], report["reason"]), (status, reason))
                 self.assertEqual((report["phase"], report["reason_code"]), (phase, reason_code))
+
+    def test_missing_test_working_directory_is_still_generic_io_error(self):
+        ok = CompletedProcess([], 0)
+        count = 0
+
+        def run(args, *, cwd, **kwargs):
+            nonlocal count
+            count += 1
+            if count == 3:
+                raise FileNotFoundError(2, "private error", str(cwd))
+            return ok
+
+        code, report = self.report(["probe", str(self.good)], run)
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertEqual(report["reason"], "FileNotFoundError")
+        self.assertEqual((report["phase"], report["reason_code"]), ("test", "os_error"))
 
     def test_setup_failure_does_not_expose_exception_details(self):
         for error, reason, reason_code in [

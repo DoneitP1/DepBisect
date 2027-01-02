@@ -1,4 +1,5 @@
 import tempfile
+from itertools import product
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +13,47 @@ class Core(unittest.TestCase):
         self.assertEqual(apply(good,changes),bad)
         self.assertEqual([c.name for c in changes],["a","b","c"])
         self.assertEqual(good,{"a":"1","b":"1"})
+    def test_generated_snapshot_round_trips(self):
+        names = ("zeta", "alpha", "beta")
+        versions = (None, "1.0", "2.0rc1")
+        snapshots = [
+            {name: version for name, version in zip(names, values)
+             if version is not None}
+            for values in product(versions, repeat=len(names))
+        ]
+
+        for good, bad in product(snapshots, repeat=2):
+            with self.subTest(good=good, bad=bad):
+                good_items = list(good.items())
+                bad_items = list(bad.items())
+                expected = tuple(
+                    Change(name, good.get(name), bad.get(name))
+                    for name in sorted(names)
+                    if good.get(name) != bad.get(name)
+                )
+
+                changes = diff(good, bad)
+                self.assertEqual(changes, expected)
+                self.assertEqual(apply(good, changes), bad)
+                reverse = diff(bad, good)
+                self.assertEqual(
+                    reverse,
+                    tuple(Change(c.name, c.after, c.before) for c in expected),
+                )
+                self.assertEqual(apply(bad, reverse), good)
+                self.assertEqual(apply(apply(good, changes), reverse), good)
+
+                # Reverse either mapping's insertion order independently.
+                reversed_good = dict(reversed(good_items))
+                reversed_bad = dict(reversed(bad_items))
+                self.assertEqual(diff(reversed_good, bad), expected)
+                self.assertEqual(diff(good, reversed_bad), expected)
+                self.assertEqual(diff(reversed_good, reversed_bad), expected)
+
+                self.assertEqual(list(good.items()), good_items)
+                self.assertEqual(list(bad.items()), bad_items)
+                self.assertEqual(changes, expected)
+
     def test_pins(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)/"pins"
@@ -43,6 +85,35 @@ class Core(unittest.TestCase):
             p.write_text("foo==1\nbar>=2\n", encoding="utf-8-sig")
             with self.assertRaisesRegex(ValueError, ":2: expected an exact name==version pin"):
                 read_pins(p)
+
+    def test_pins_invalid_utf8_reports_basename_line_and_offset(self):
+        cases = (
+            ("after_valid_pin_lf", b"good==1.0\nsecret-pkg==\xff\n", 2, 22),
+            ("after_valid_pin_bom_lf", b"\xef\xbb\xbfgood==1.0\nsecret-pkg==\xff\n", 2, 25),
+            ("after_valid_pin_crlf", b"good==1.0\r\nsecret-pkg==\xff\r\n", 2, 23),
+            ("after_valid_pin_bom_crlf", b"\xef\xbb\xbfgood==1.0\r\nsecret-pkg==\xff\r\n", 2, 26),
+            ("immediately_after_bom", b"\xef\xbb\xbf\xff\n", 1, 3),
+            ("lone_cr", b"good==1.0\r\xff\r", 2, 10),
+            ("unicode_ls", "good==1.0\u2028secret-pkg==".encode("utf-8") + b"\xff", 2, 24),
+            ("bom_unicode_ps", b"\xef\xbb\xbf" + "good==1.0\u2029secret-pkg==".encode("utf-8") + b"\xff", 2, 27),
+            ("truncated_bom", b"\xef\xbb", 1, 0),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bad_pins.txt"
+            for name, payload, want_line, want_offset in cases:
+                with self.subTest(case=name):
+                    p.write_bytes(payload)
+                    with self.assertRaises(ValueError) as caught:
+                        read_pins(p)
+                    message = str(caught.exception)
+                    self.assertEqual(
+                        message,
+                        f"bad_pins.txt:{want_line}: invalid UTF-8 at byte offset {want_offset}",
+                    )
+                    self.assertNotIn("secret-pkg", message)
+                    self.assertNotIn("good==1.0", message)
+                    self.assertNotIn(str(p.parent), message)
+                    self.assertIsNone(caught.exception.__cause__)
 
     def test_pep440_versions_are_kept_as_written(self):
         versions = ("2026.12", "1!2.0", "1.0a1", "1.0rc1", "1.0.post2", "1.0-1", "1.0.dev3",
@@ -95,6 +166,37 @@ class Core(unittest.TestCase):
             with self.subTest(budget=budget):
                 with self.assertRaisesRegex(ValueError, "budget"):
                     isolate(self.changes, probe, budget=budget)
+
+    def test_invalid_changes_rejected_before_probing(self):
+        def probe(changes):
+            self.fail("invalid changes must not execute any probes")
+
+        update = Change("foo-bar", "1", "2")
+        duplicate = "duplicate change for package foo-bar"
+        cases = (
+            ((update, update), duplicate),
+            ((update, Change("foo-bar", "1", "3")), duplicate),
+            ((update, Change("Foo_.Bar", None, "2")), duplicate),
+            ((Change("foo-bar", "1", "1"),), "package foo-bar has no before/after difference"),
+            ((update, Change("baz", None, None)), "package baz has no before/after difference"),
+            *(((update, Change(name, "1", "2")), "invalid package name")
+              for name in ("", "demo-", "foo bar", "foo==1", "foo\n", None)),
+        )
+        for changes, message in cases:
+            with self.subTest(changes=changes):
+                with self.assertRaisesRegex(ValueError, message):
+                    isolate(changes, probe)
+
+    def test_diff_changes_are_isolated_unmodified(self):
+        good = {"Foo_Bar": "1", "gone": "1", "same": "1", "zeros": "1.0"}
+        bad = {"Foo_Bar": "2", "new": "1", "same": "1", "zeros": "1.0.0"}
+        changes = diff(good, bad)
+        self.assertEqual([c.name for c in changes], ["Foo_Bar", "gone", "new", "zeros"])
+        # A one-shot iterable must reach the search intact after validation.
+        for supplied in (changes, iter(changes)):
+            result = isolate(supplied, lambda c: (Outcome.FAIL if len(c) == 4 else Outcome.PASS, "test"))
+            self.assertEqual(result.status, "FOUND")
+            self.assertEqual(result.changes, changes)
 
     def test_integer_budget_preserves_complete_repeat_groups(self):
         for budget, repeats, expected_calls in ((2, 1, 2), (4, 2, 4), (5, 2, 4)):

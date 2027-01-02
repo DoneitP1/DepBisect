@@ -106,6 +106,25 @@ class Validate(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertIn(message, self.invalid(self.write("bad.lock", content), "--json"))
 
+    @unittest.skipIf(lockfiles.tomllib is None, "uv.lock parsing requires Python 3.11+")
+    def test_optional_wheel_size_accepts_positive_integer_or_omission(self):
+        lock = UV_LOCK.read_text(encoding="utf-8")
+        self.assertIn("size = 70442, ", lock)
+        expected = "Status: VALID | format: uv | packages: 2"
+        for size in ("", "size = 1, ", "size = 70442, ", "size = 9223372036854775807, "):
+            with self.subTest(size=size):
+                path = self.write("size.lock", lock.replace("size = 70442, ", size))
+                self.assertIn(expected, self.valid(path))
+
+    @unittest.skipIf(lockfiles.tomllib is None, "uv.lock parsing requires Python 3.11+")
+    def test_invalid_wheel_sizes_are_rejected(self):
+        lock = UV_LOCK.read_text(encoding="utf-8")
+        self.assertIn("size = 70442, ", lock)
+        for size in ("0", "-1", "1.0", "1.5", "true", "false", '"70442"', "nan", "inf", "[]", "{}"):
+            with self.subTest(size=size):
+                path = self.write("size.lock", lock.replace("size = 70442, ", f"size = {size}, "))
+                self.assertIn("size.lock: idna has invalid wheel size metadata", self.invalid(path))
+
     def test_missing_file_and_test_arguments(self):
         self.assertIn("missing.txt", self.invalid(self.root / "missing.txt"))
         path = self.write("pins.txt", "foo==1\n")

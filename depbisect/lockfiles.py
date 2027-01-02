@@ -5,7 +5,7 @@ import hashlib
 from pathlib import Path
 import re
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .core import DIST_NAME, PIN, Change, canonical, pep440_key, read_pins
 
@@ -14,18 +14,15 @@ try:
 except ImportError:  # Python 3.10 remains supported for flat snapshots.
     tomllib = None
 
-_RANGE = re.compile(
-    r">=\s*(\d+)\.(\d+)(?:\.(\d+))?(?:\s*,\s*<\s*(\d+)\.(\d+)(?:\.(\d+))?)?"
-)
+_BOUND = re.compile(r"(>=|<)\s*([0-9]+)\.([0-9]+)(?:\.([0-9]+))?")
 _WHEEL_BUILD_TAG = re.compile(r"[0-9][A-Za-z0-9_]*")
 _PYPI = "https://pypi.org/simple"
 INPUT_FORMATS = ("auto", "flat", "uv")
 
 
-def _wheel_matches_package(path: str, name: str, version_key) -> bool:
-    """Validate wheel basename distribution and PEP 440 version without touching artifacts."""
-    basename = path.rsplit("/", 1)[-1]
-    if not basename.endswith(".whl"):
+def _wheel_matches_package(basename: str, name: str, version_key) -> bool:
+    """Validate decoded wheel basename distribution and PEP 440 version without touching artifacts."""
+    if "/" in basename or not basename.endswith(".whl"):
         return False
     parts = basename[:-4].split("-")
     if len(parts) == 5:
@@ -52,6 +49,17 @@ class DetailedChange(Change):
 
 
 @dataclass(frozen=True)
+class EdgeChange:
+    parent: str
+    child: str
+    change: str
+
+    def __str__(self):
+        sign = "+" if self.change == "added" else "-"
+        return f"{sign} {self.parent} -> {self.child}"
+
+
+@dataclass(frozen=True)
 class Snapshot:
     pins: dict[str, str]
     format: str
@@ -61,6 +69,9 @@ class Snapshot:
     upper_python: tuple[int, int, int] | None = None
     direct_dependencies: frozenset[str] | None = None
     _graph: dict[str, list[str]] | None = field(default=None, repr=False, compare=False)
+    wheel_hashes: dict[str, tuple[tuple[str, str], ...]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def role(self, name: str) -> str:
         if name not in self.pins:
@@ -95,6 +106,21 @@ class Snapshot:
                 elif child not in previous:
                     previous[child] = parent
                     pending.append(child)
+
+    def _edges(self) -> set[tuple[str, str]]:
+        if self.format != "uv" or self._graph is None:
+            raise ValueError("dependency edge comparison requires two uv locks")
+        # The reader already normalized both endpoints. Enumerate each
+        # adjacency list once, even if the graph contains cycles.
+        return {(parent, child) for parent, children in self._graph.items() for child in children}
+
+    def edge_diff(self, other: "Snapshot") -> tuple[EdgeChange, ...]:
+        """Compare direct relationships, including the virtual project's dependencies."""
+        before, after = self._edges(), other._edges()
+        return tuple(
+            EdgeChange(parent, child, "added" if (parent, child) in after else "removed")
+            for parent, child in sorted(before ^ after)
+        )
 
     def detailed_diff(self, other: "Snapshot") -> tuple[DetailedChange, ...]:
         """Include role-only changes when both snapshots have a dependency graph."""
@@ -203,21 +229,37 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
     if type(revision) is not int or not 0 <= revision <= 5:
         reject("unsupported uv lock revision")
     raw_python = data.get("requires-python")
-    match = _RANGE.fullmatch(raw_python.strip()) if isinstance(raw_python, str) else None
-    if not match:
-        reject("requires-python must be a simple >=major.minor range, optionally followed by <major.minor")
-    lower = version_tuple(match.groups()[:3])
-    upper = version_tuple(match.groups()[3:]) if match.group(4) else None
-    if upper and upper <= lower:
+    if not isinstance(raw_python, str) or not raw_python.strip():
+        reject("requires-python must be a simple >=major.minor lower bound with an optional <major.minor upper bound")
+    lower = upper = None
+    for part in raw_python.split(","):
+        match = _BOUND.fullmatch(part.strip())
+        if not match:
+            reject(
+                "requires-python must be a simple >=major.minor lower bound with an optional <major.minor upper bound"
+            )
+        bound = version_tuple(match.groups()[1:])
+        if match.group(1) == ">=":
+            if lower is not None:
+                reject("requires-python contains duplicate >= bounds")
+            lower = bound
+        else:
+            if upper is not None:
+                reject("requires-python contains duplicate < bounds")
+            upper = bound
+    if lower is None:
+        reject("requires-python must include a >=major.minor lower bound")
+    if upper is not None and upper <= lower:
         reject("requires-python range is empty")
     normalized_range = ">=" + ".".join(map(str, lower))
-    if upper:
+    if upper is not None:
         normalized_range += ",<" + ".".join(map(str, upper))
     packages = data.get("package")
     if not isinstance(packages, list) or not packages:
         reject("missing package entries")
 
     pins = {}
+    wheel_hashes = {}
     graph = {}
     root = None
     root_metadata_names = None
@@ -254,6 +296,8 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
         wheels = package.get("wheels")
         if not isinstance(wheels, list) or not wheels:
             reject(f"{name} has no locked wheel")
+        artifacts = []
+        artifact_hashes = {}
         for wheel in wheels:
             keys_only(wheel, {"url", "hash", "size", "upload-time"}, f"wheel of {name}")
             url = wheel.get("url")
@@ -271,10 +315,24 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
                 or not parsed.path.endswith(("-py3-none-any.whl", "-py2.py3-none-any.whl"))
             ):
                 reject(f"{name} has a non-universal or non-PyPI wheel")
-            if not _wheel_matches_package(parsed.path, name, version_key):
+            artifact = unquote(parsed.path.rsplit("/", 1)[-1])
+            if not _wheel_matches_package(artifact, name, version_key):
                 reject(f"{name} has a wheel filename that does not match {name}=={version}")
             if not isinstance(wheel.get("hash"), str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", wheel["hash"]):
                 reject(f"{name} has invalid wheel hash metadata")
+            if "size" in wheel and (type(wheel["size"]) is not int or wheel["size"] <= 0):
+                reject(f"{name} has invalid wheel size metadata")
+            digest = wheel["hash"][7:]
+            recorded = artifact_hashes.get(artifact)
+            if recorded is None:
+                # This is metadata only: never open or download the lock URL.
+                artifact_hashes[artifact] = digest
+                artifacts.append((artifact, digest))
+            elif recorded != digest:
+                # One artifact with two different digests is ambiguous: the lock
+                # no longer says which bytes it authorizes.
+                reject(f"{name} has conflicting hashes for wheel {artifact}")
+        wheel_hashes[name] = tuple(artifacts)
         pins[name] = version
 
     if root is None:
@@ -308,6 +366,7 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
         upper,
         direct_dependencies=frozenset(graph[root]),
         _graph=graph,
+        wheel_hashes=wheel_hashes,
     )
 
 

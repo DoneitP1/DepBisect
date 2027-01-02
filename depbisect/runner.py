@@ -65,8 +65,15 @@ def copy_project(source, destination, *, wheelhouse=None, temporary_root=None, e
 
 _PYTHON_INFO = """\
 import json, platform, sys, venv
+try:
+    import ensurepip
+except ImportError:
+    has_ensurepip = False
+else:
+    has_ensurepip = True
 print(json.dumps([sys.version_info[:4], platform.python_version(),
-                  platform.python_implementation(), platform.system(), platform.machine()]))
+                  platform.python_implementation(), platform.system(), platform.machine(),
+                  has_ensurepip]))
 """
 
 
@@ -92,15 +99,20 @@ def inspect_python(path, timeout):
                 cwd=root, env=_environment(root, root), stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, check=True,
             )
-        info, version, implementation, system, machine = json.loads(result.stdout)
+        info, version, implementation, system, machine, has_ensurepip = json.loads(result.stdout)
         major, minor, micro, level = info
         if (not all(type(n) is int for n in (major, minor, micro))
-                or not all(isinstance(s, str) for s in (level, version, implementation, system, machine))):
+                or not all(isinstance(s, str) for s in (level, version, implementation, system, machine))
+                or type(has_ensurepip) is not bool):
             raise ValueError
     except subprocess.TimeoutExpired:
         raise ValueError("--python interpreter check timed out") from None
     except (OSError, subprocess.SubprocessError, TypeError, ValueError):
         raise ValueError("--python must point to a working Python interpreter with venv") from None
+    # Every probe installs pip into its fresh environment with this module.
+    if not has_ensurepip:
+        raise ValueError("--python interpreter has no ensurepip module, so its environments would have no pip; "
+                         "install it (python3-venv on Debian and Ubuntu) or select another interpreter")
     return tuple(info), {
         "python_version": version, "python_implementation": implementation,
         "os": system, "architecture": machine,
@@ -251,7 +263,8 @@ class Runner:
                     time_left = remaining()
                     budget_timeout = time_left is not None and (deadline_only or time_left <= self.timeout)
                     timeout = time_left if budget_timeout else self.timeout
-                    code = subprocess.run(args, cwd=cwd, env=env,
+                    # Nobody can answer a prompt in an unattended probe, so it gets EOF.
+                    code = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                           timeout=timeout, check=False).returncode
                     remaining()
@@ -295,13 +308,21 @@ class Runner:
                 # Windows resolves a relative executable from the caller, ignoring cwd.
                 if (
                     os.name == "nt"
-                    and self.project_subdir is not None
                     and os.path.dirname(command[0])
                     and not pathlib.Path(command[0]).anchor
                 ):
                     command[0] = str(test_cwd / command[0])
                 phase = timer.start("test")
-                code = run(command, cwd=test_cwd)
+                try:
+                    code = run(command, cwd=test_cwd)
+                except FileNotFoundError as exc:
+                    # Subprocess startup can also raise ENOENT for a missing cwd.
+                    # Preserve the generic I/O error for that case.
+                    if (exc.filename is not None
+                            and pathlib.Path(os.fsdecode(exc.filename)) == test_cwd):
+                        raise
+                    return ProbeResult(Outcome.UNKNOWN, "test command executable not found",
+                                       phase, "test_command_not_found")
                 outcome, reason, code_name = self.exit_policy.classify(code)
                 return ProbeResult(outcome, reason, phase, code_name)
         except _SearchTimeExpired:

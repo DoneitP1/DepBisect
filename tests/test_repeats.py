@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from depbisect.core import Change, Outcome, isolate
 from depbisect.__main__ import main
+from depbisect.runner import ProbeResult
 
 
 class RepeatedProbes(unittest.TestCase):
@@ -23,6 +24,24 @@ class RepeatedProbes(unittest.TestCase):
         self.assertEqual(result.status, 'REGRESSION_NOT_REPRODUCED')
         self.assertFalse(result.one_minimal)
         self.assertEqual([t.outcome for t in result.trials], [Outcome.PASS, Outcome.PASS, Outcome.FAIL, Outcome.PASS])
+
+    def test_trial_phase_timings_snapshot_reused_mapping(self):
+        timings = {}
+        expected = []
+
+        def oracle(changes):
+            timings.clear()
+            timings["test"] = len(expected) + 0.25
+            expected.append(dict(timings))
+            outcome = Outcome.FAIL if len(changes) == 2 else Outcome.PASS
+            return ProbeResult(outcome, "test", "test", "test_result", timings)
+
+        result = isolate(self.changes, oracle, repeats=2)
+        self.assertGreater(len(result.trials), 2)
+        self.assertEqual([trial.phase_seconds for trial in result.trials], expected)
+        timings.clear()
+        timings["setup"] = 99.0
+        self.assertEqual([trial.phase_seconds for trial in result.trials], expected)
 
     def test_stable_interaction_and_group_cache(self):
         calls = Counter()

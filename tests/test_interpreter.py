@@ -12,7 +12,7 @@ from unittest.mock import patch
 from depbisect import lockfiles
 from depbisect.__main__ import main
 from depbisect.core import Outcome
-from depbisect.runner import Runner
+from depbisect.runner import _PYTHON_INFO, Runner, inspect_python
 
 
 class InterpreterTests(unittest.TestCase):
@@ -51,6 +51,26 @@ class InterpreterTests(unittest.TestCase):
             self.rejected(args, "timed out")
         with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, b"private output")):
             self.rejected(args, "--python")
+
+    def test_interpreter_without_ensurepip_is_rejected_before_any_probe(self):
+        info = [[3, 12, 3, "final"], "3.12.3", "CPython", "Linux", "x86_64", False]
+        for command in (["probe", str(self.pins)], ["bisect", str(self.pins), str(self.pins)]):
+            with self.subTest(command[0]), patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                    [], 0, json.dumps(info).encode())):
+                self.rejected(command + ["--execute", "--python", sys.executable], "ensurepip")
+
+    def test_interpreter_check_reports_whether_ensurepip_can_be_imported(self):
+        hidden = "import sys\nsys.modules['ensurepip'] = None\n"
+        for prefix, available in (("", True), (hidden, False)):
+            with self.subTest(available=available):
+                result = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", prefix + _PYTHON_INFO],
+                                        capture_output=True, text=True, check=True, timeout=60)
+                self.assertIs(json.loads(result.stdout)[5], available)
+
+    def test_supported_interpreter_passes_the_check(self):
+        info, runtime = inspect_python(Path(sys.executable), 60)
+        self.assertEqual(info, tuple(sys.version_info[:4]))
+        self.assertEqual(runtime["python_version"], platform.python_version())
 
     def test_selected_python_setup_failure_never_falls_back(self):
         python = self.root / "other python"
@@ -95,7 +115,7 @@ class InterpreterTests(unittest.TestCase):
         )
         args = ["bisect", str(lock), str(bad), "--python", sys.executable, "--execute"]
         self.rejected(args, "does not satisfy uv lock range")
-        selected = [[3, 10, 8, "final"], "3.10.8", "CPython", "Linux", "aarch64"]
+        selected = [[3, 10, 8, "final"], "3.10.8", "CPython", "Linux", "aarch64", True]
         with (patch("subprocess.run", return_value=subprocess.CompletedProcess(
                 [], 0, json.dumps(selected).encode())) as inspect,
               patch("depbisect.__main__.Runner") as runner,

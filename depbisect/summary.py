@@ -99,6 +99,19 @@ def _markdown(report):
         note = "No attempt on the changed snapshot was recorded."
 
     lines = [f"## DepBisect `{status}`", counts, note]
+    if "masked_scan" in report:
+        scan = report["masked_scan"]
+        attempted, unknown = scan["attempted"], scan["unknown"]
+        if type(attempted) is not int or type(unknown) is not int or not 0 <= unknown <= attempted:
+            raise ValueError
+        stop = {
+            "FAILURE_FOUND": "Stopped at the first failure.",
+            "ALL_SUBSETS_TESTED": "All proper subsets were attempted.",
+            "BUDGET_EXHAUSTED": "Probe budget exhausted.",
+            "TIME_BUDGET_EXHAUSTED": "Time budget exhausted.",
+        }[scan["stop_reason"]]
+        lines.append(f"Masked scan after a passing update: {attempted} subsets attempted "
+                     f"({unknown} UNKNOWN). {stop}")
     if rows:
         lines.append(f"### Failing subset ({len(rows)} of {candidates})")
         table = ["| Package | Before | After |", "| --- | --- | --- |"]
