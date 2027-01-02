@@ -48,6 +48,8 @@ depbisect --version
 
 Requires Python 3.10+ with pip/venv (Python 3.11+ for uv lockfiles).
 Clone once; the demo then builds tiny local wheels without downloading packages.
+To keep even the generated wheels out of your checkout, [run the demo in a
+disposable container](#run-the-demo-in-a-disposable-container).
 
 ```bash
 git clone https://github.com/DoneitP1/DepBisect.git
@@ -844,6 +846,55 @@ packages; do not rely on the filename exclusions to sanitize a project.
 Raw subprocess output is deliberately not saved or printed. Timeouts
 apply per subprocess, not to total runtime or arbitrary descendants;
 run trust-bound workloads.
+
+### Run the demo in a disposable container
+
+Start at the root of a trusted checkout with Docker set to Linux containers.
+Pull the pinned image once. The rest runs offline.
+
+```sh
+image=python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+docker pull "$image"
+git status --short --untracked-files=all -- depbisect demo
+```
+
+If `git status` prints nothing, run this in the same shell. The pipe sends
+only the committed package, wheel generator and regression test from
+`HEAD`. Local edits and any existing wheelhouse stay out.
+
+```sh
+git archive HEAD depbisect demo/make_wheels.py demo/project/test_regression.py |
+  docker run --rm -i --pull=never --network=none --read-only \
+    --user 65534:65534 --cap-drop=ALL --security-opt=no-new-privileges \
+    --tmpfs /tmp:rw,size=256m,mode=1777 --workdir /tmp \
+    "$image" python -c '
+import subprocess, sys, tarfile
+
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as source:
+    source.extractall(filter="data")
+
+subprocess.run([sys.executable, "demo/make_wheels.py"], check=True)
+subprocess.run([
+    sys.executable, "-m", "depbisect", "bisect", "demo/good.txt", "demo/bad.txt",
+    "--project", "demo/project", "--wheelhouse", "demo/wheelhouse",
+    "--execute", "--test", "python", "test_regression.py",
+], check=True)
+'
+```
+
+Expect 12 synthetic wheels, `FOUND` with `verified 1-minimal: True`, and
+the two upgrades `dbdemo-alpha` and `dbdemo-beta`. Check the source again.
+This should still print nothing.
+
+```sh
+git status --short --untracked-files=all -- depbisect demo
+```
+
+The generator writes both snapshots and the wheelhouse under `/tmp`.
+Docker discards that temporary filesystem when the container exits.
+DepBisect passes `--no-index` to pip by default, and `--network=none`
+leaves only loopback. The container has no checkout or Docker socket
+mounted. It shares the Docker host's kernel, so keep using trusted inputs.
 
 ## Development
 
