@@ -213,6 +213,59 @@ independently of this mapping. JSON records an explicitly supplied mapping
 in `runtime.pass_codes` and `runtime.fail_codes`. DepBisect's own exit codes
 are unchanged.
 
+### Turning oracle exit codes into reliable outcomes
+
+Use the table below when adapting a test command or wrapper so assertion
+failures are separated from infrastructure or collection errors:
+
+| Condition | Outcome | `phase` | `reason_code` |
+| --- | --- | --- | --- |
+| Test command exits with a code in `--pass-codes` (default `0`) | `PASS` | `test` | `test_passed` |
+| Test command exits with a code in `--fail-codes` (default `1`) | `FAIL` | `test` | `test_failed` |
+| Test command exits with an unmapped code (for example, pytest exit `5` for no tests collected, `2` for interrupted/usage error, or `3` for internal error under default settings) | `UNKNOWN` | `test` | `unexpected_exit` |
+| Test command is terminated by a signal (negative return code on POSIX) | `UNKNOWN` | `test` | `unexpected_exit` |
+| Test executable is missing | `UNKNOWN` | `test` | `test_command_not_found` |
+| Virtualenv setup, `pip install`, or `pip check` returns nonzero | `UNKNOWN` | `setup` / `install` / `dependency_check` | `subprocess_error` / `install_failed` / `inconsistent_dependencies` |
+| Any phase exceeds `--timeout` or `--time-budget` | `UNKNOWN` | current phase | `timeout` / `time_budget_exhausted` |
+
+`UNKNOWN` means the probe did not produce a valid test verdict. It is **not**
+evidence that a candidate caused the regression, so avoid mapping setup errors,
+missing fixtures, or interruptions into `--fail-codes`. For example, with
+`pytest`, exit code `5` means no tests were collected; leave it unmapped unless
+you have explicitly confirmed that zero collected tests should count as a pass
+for your wrapper.
+
+#### Worked toy example (custom exit policy)
+
+With synthetic files (`empty.txt`, an empty `wheels/` directory, and a tiny
+`proj/oracle.py` that exits with its first argument):
+
+```python
+# proj/oracle.py
+import sys
+sys.exit(int(sys.argv[1]))
+```
+
+Running `depbisect probe` with `--pass-codes 0,5 --fail-codes 2`:
+
+```bash
+depbisect probe empty.txt --project proj --wheelhouse wheels --execute \
+  --pass-codes 0,5 --fail-codes 2 --json --test python oracle.py 5
+```
+
+Verified outcomes on Python `3.12.16` (DepBisect `0.6.0`, offline empty
+snapshot):
+
+| Oracle exit | Probe exit | JSON `status` | JSON `reason` | JSON `reason_code` |
+| --- | --- | --- | --- | --- |
+| `0` | `0` | `PASS` | `test exit 0` | `test_passed` |
+| `5` | `0` | `PASS` | `test exit 5` | `test_passed` |
+| `2` | `1` | `FAIL` | `test exit 2` | `test_failed` |
+| `3` | `2` | `UNKNOWN` | `test exit 3 (expected one of 0, 2, 5)` | `unexpected_exit` |
+
+In each JSON output, `runtime.pass_codes` is `[0, 5]` and
+`runtime.fail_codes` is `[2]`.
+
 Before an offline search, check whether the two snapshots' required wheel
 filenames are present locally. This static command uses the same optional
 `packaging` dependency as `diff --pep440` (`pip install depbisect-cli[pep440]`):
