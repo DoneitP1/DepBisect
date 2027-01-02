@@ -31,7 +31,8 @@ were not required to reproduce this particular failure.
 - **Test-driven:** works with pytest or any command using the documented exit codes.
 - **Repeatable:** fresh venvs, a trusted offline wheelhouse and JSON probe reports.
 - **Lockfile-aware:** exact `name==version` pins and a deliberately restricted
-  native `uv.lock` subset.
+  native `uv.lock` subset. [Static pylock snapshots](#static-pylock-snapshots)
+  are also supported for offline inspection.
 - **Evidence, not blame:** installation conflicts and timeouts are UNKNOWN,
   never counted as passing or as a demonstrated regression.
 
@@ -46,7 +47,7 @@ depbisect --version
 
 ## Quick start: run the demo
 
-Requires Python 3.10+ with pip/venv (Python 3.11+ for uv lockfiles).
+Requires Python 3.10+ with pip/venv (Python 3.11+ for uv and pylock files).
 Clone once; the demo then builds tiny local wheels without downloading packages.
 
 ```bash
@@ -222,9 +223,10 @@ depbisect check-wheelhouse good.txt bad.txt --wheelhouse ./wheels --json
 ```
 
 Names and versions are matched using package-name normalization and PEP 440
-version equivalence. Flat pins and supported uv locks are accepted, with the
-usual format overrides, including one explicit-format stdin snapshot (`-`). The command lists missing pairs and invalid wheel
-filenames, never opens wheel archives, installs anything or contacts an
+version equivalence. Flat pins, supported uv locks and explicit pylock snapshots
+are accepted with the usual format overrides, including one explicit-format
+stdin snapshot (`-`). The command lists missing pairs and invalid wheel
+filenames without opening archives, installing packages or contacting an
 index. Filename presence is not a guarantee of interpreter/platform
 compatibility, artifact integrity, or a successful install. Exit 0 means
 all required names/versions have matching filenames, 1 means missing
@@ -340,9 +342,9 @@ It reports the format and the number of pins. For a uv lock it also reports the
 root project, the supported Python range and how many packages are direct or
 transitive. A flat snapshot doesn't record these, so they are `null` in `--json`.
 The exit code is **0 for a valid snapshot and 2 for an invalid one or a usage
-error**. Select the parser with `--input-format flat` or `--input-format uv` if
-the file name doesn't match its content. The Python that runs `validate` doesn't
-have to satisfy the range in the lock; `bisect` and `probe` check that later.
+error**. Use `--input-format` to select `flat`, `uv` or
+[`pylock`](#static-pylock-snapshots) explicitly. `validate` can run outside
+the lock's Python range. `bisect` and `probe` check the range for uv later.
 
 ### Limit the search to selected changes
 
@@ -586,6 +588,37 @@ Any phase can also report `timeout`, `os_error` or `subprocess_error` without
 including the command, its output or exception details. Custom Python probes
 returning plain `(outcome, reason)` pairs leave both fields unset (`null`).
 
+## Static pylock snapshots
+
+On Python 3.11+, select `pylock` explicitly to compare two single-environment
+[PEP 751](https://packaging.python.org/en/latest/specifications/pylock-toml/)
+pin sets offline. This example changes only `idna` from 3.10 to 3.11.
+
+```sh
+python -m depbisect validate tests/fixtures/pylock.good.toml --input-format pylock --json
+python -m depbisect diff tests/fixtures/pylock.good.toml tests/fixtures/pylock.bad.toml --input-format pylock
+python -m depbisect export-pins tests/fixtures/pylock.good.toml --input-format pylock -o pins.txt
+```
+
+`diff` and `check-wheelhouse` also accept `--good-format pylock` or
+`--bad-format pylock` for one side. Auto detection still treats `.toml` as
+flat pins. `export-pins` defaults to uv.
+
+- Supply a complete pin set with `lock-version = "1.0"`, `created-by` and
+  exactly one version per normalized package name. Optional `requires-python`
+  uses the simple range syntax supported for uv locks.
+- Each package needs at least one wheel. The optional index must be public
+  PyPI. Wheels and optional `.tar.gz` sdists need HTTPS URLs on
+  `files.pythonhosted.org`, filenames matching the pin and SHA-256 metadata.
+- Dependency references may contain only the name of an included package.
+  DepBisect cannot infer omitted dependencies, a root project or package roles.
+  Export a resolved lock first. Markers, environments, non-empty groups or
+  extras, local paths, VCS, direct archives and unknown fields are rejected.
+
+This reads pins only. It never downloads artifacts, verifies their bytes or
+checks whether they can be installed. `--verify-hashes` and graph operations
+remain uv-only. `probe` and `bisect` do not accept pylock input.
+
 ## Native uv.lock support (v0.2)
 
 For a supported uv lock, name it `uv.lock` or another filename ending in `.lock`.
@@ -629,7 +662,7 @@ filenames end in `.lock`.
 python -m depbisect diff requirements.lock uv.lock --good-format flat --bad-format uv
 ```
 
-Each override accepts `auto`, `flat`, or `uv`. An omitted option inherits
+Each override accepts `auto`, `flat`, `uv` or `pylock`. An omitted option inherits
 `--input-format`. An explicit `auto` restores filename detection for that side.
 A parse error stops the comparison without trying another format. `bisect`
 still requires two snapshots of the same format.
@@ -645,9 +678,9 @@ This option applies only to `diff`.
 
 To compare a snapshot produced by a pipeline, use `-` in place of one snapshot
 path. Because stdin has no filename, select its format explicitly with
-`--input-format flat` or `--input-format uv` (or the side-specific option for
-`diff`). `validate` and `probe` also require an explicit format for stdin;
-`explain` and `export-pins` already use uv. Reports that record a SHA-256 digest
+`--input-format` (or a side-specific option for `diff`). `validate` and
+`probe` also require an explicit format for stdin. `explain` uses uv and
+`export-pins` defaults to uv. Reports that record a SHA-256 digest
 cover the exact bytes consumed, not re-encoded text. Use `./-` if the input
 really is a file named `-`.
 
@@ -666,8 +699,8 @@ A dependency listed by the virtual root is `direct`, even if another package
 also depends on it. Other reachable packages are `transitive`. A missing pin
 is `absent`. With two uv locks, the detailed diff also shows changes of role
 at the same version, for example `helper: 2 -> 2 [transitive -> direct]`.
-Flat pins have an `unknown` role, so a comparison involving a flat file only
-reports pin changes. Detailed JSON adds `before_role` and `after_role` to
+Flat and pylock pins have an `unknown` role, so comparisons involving either
+format only report pin changes. Detailed JSON adds `before_role` and `after_role` to
 each change. Without `--detailed`, the output stays the same.
 
 Use `diff --edges` to see when a different package starts pulling in a

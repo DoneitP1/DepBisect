@@ -1,6 +1,7 @@
-"""Read a deliberately small, fail-closed subset of uv's universal lockfile."""
+"""Project supported uv and pylock TOML snapshots to exact pins."""
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 import hashlib
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ except ImportError:  # Python 3.10 remains supported for flat snapshots.
 _BOUND = re.compile(r"(>=|<)\s*([0-9]+)\.([0-9]+)(?:\.([0-9]+))?")
 _PYPI = "https://pypi.org/simple"
 INPUT_FORMATS = ("auto", "flat", "uv")
+STATIC_INPUT_FORMATS = (*INPUT_FORMATS, "pylock")
 
 
 @dataclass(frozen=True)
@@ -123,16 +125,17 @@ class Snapshot:
 
 
 def read_snapshot(path: Path, *, input_format: str = "auto") -> Snapshot:
-    """Read flat pins or a uv lock, detecting by suffix only in auto mode."""
+    """Read a snapshot. Auto mode only detects flat pins and uv locks."""
     return read_snapshot_with_hash(path, input_format=input_format)[0]
 
 
 def _snapshot_format(path: Path, input_format: str):
-    if input_format not in INPUT_FORMATS:
-        raise ValueError("input format must be auto, flat or uv")
+    if input_format not in STATIC_INPUT_FORMATS:
+        raise ValueError("input format must be auto, flat, uv or pylock")
     chosen = ("uv" if path.suffix.lower() == ".lock" else "flat") if input_format == "auto" else input_format
-    if chosen == "uv" and tomllib is None:
-        raise ValueError("uv.lock parsing requires Python 3.11+; flat pins work on 3.10")
+    if chosen in ("uv", "pylock") and tomllib is None:
+        label = "uv.lock" if chosen == "uv" else "pylock"
+        raise ValueError(f"{label} parsing requires Python 3.11+; flat pins work on 3.10")
     return chosen
 
 
@@ -152,8 +155,145 @@ def _decode_snapshot(data: bytes, source: Path, input_format: str) -> tuple[Snap
         value = tomllib.loads(data.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         # Avoid leaking arbitrary potentially private TOML content in diagnostics.
-        raise ValueError(f"{source.name}: invalid uv TOML") from exc
-    return _parse_uv(value, source.name), digest
+        raise ValueError(f"{source.name}: invalid {chosen} TOML") from exc
+    parse = _parse_pylock if chosen == "pylock" else _parse_uv
+    return parse(value, source.name), digest
+
+
+def _python_range(raw_python, reject):
+    def version_tuple(parts):
+        return tuple(int(part or "0") for part in parts)
+
+    if not isinstance(raw_python, str) or not raw_python.strip():
+        reject("requires-python must be a simple >=major.minor lower bound with an optional <major.minor upper bound")
+    lower = upper = None
+    for part in raw_python.split(","):
+        match = _BOUND.fullmatch(part.strip())
+        if not match:
+            reject(
+                "requires-python must be a simple >=major.minor lower bound with an optional <major.minor upper bound"
+            )
+        bound = version_tuple(match.groups()[1:])
+        if match.group(1) == ">=":
+            if lower is not None:
+                reject("requires-python contains duplicate >= bounds")
+            lower = bound
+        else:
+            if upper is not None:
+                reject("requires-python contains duplicate < bounds")
+            upper = bound
+    if lower is None:
+        reject("requires-python must include a >=major.minor lower bound")
+    if upper is not None and upper <= lower:
+        reject("requires-python range is empty")
+    normalized_range = ">=" + ".".join(map(str, lower))
+    if upper is not None:
+        normalized_range += ",<" + ".".join(map(str, upper))
+    return normalized_range, lower, upper
+
+
+def _parse_pylock(data: dict, filename: str) -> Snapshot:
+    """Project one unconditional PyPI pin set. Never select or open an artifact."""
+    def reject(message):
+        raise ValueError(f"{filename}: {message}; export explicit flat platform pins instead")
+
+    def check_fields(table, allowed, label):
+        if not isinstance(table, dict) or table.keys() - allowed:
+            reject(f"invalid or unsupported pylock {label}")
+
+    def artifact(entry, name, version, *, wheel):
+        check_fields(entry, {"name", "url", "hashes", "size", "upload-time"}, "artifact fields")
+        url = entry.get("url")
+        if not isinstance(url, str) or any(c.isspace() for c in url):
+            reject("expected a public PyPI artifact URL")
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            reject("invalid artifact URL")
+        if (parsed.scheme != "https" or parsed.netloc != "files.pythonhosted.org"
+                or parsed.query or parsed.fragment):
+            reject("expected a public PyPI artifact URL")
+        file = unquote(parsed.path.rsplit("/", 1)[-1])
+        if entry.get("name", file) != file:
+            reject("artifact name and URL disagree")
+        # Only accept unambiguous normalized filenames for this exact pin.
+        if wheel:
+            match = re.fullmatch(
+                r"([\w.]+)-([A-Za-z0-9_.!+]+)-(?:[0-9]\w*-)?[\w.]+-[\w.]+-[\w.]+\.whl", file, re.ASCII
+            )
+        else:
+            match = re.fullmatch(r"([\w.]+)-([A-Za-z0-9_.!+]+)\.tar\.gz", file, re.ASCII)
+        if not match or canonical(match[1]) != name or match[2] != version:
+            reject(f"artifact does not match the exact pin for {name}")
+        hashes = entry.get("hashes")
+        check_fields(hashes, {"sha256"}, "hashes")
+        digest = hashes.get("sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            reject("expected a SHA-256 artifact hash")
+        if "size" in entry and (type(entry["size"]) is not int or entry["size"] <= 0):
+            reject("invalid artifact size")
+        if "upload-time" in entry:
+            stamp = entry["upload-time"]
+            if not isinstance(stamp, datetime) or stamp.utcoffset() != timedelta(0):
+                reject("expected a UTC artifact upload time")
+        return file, digest
+
+    groups = {"extras", "dependency-groups", "default-groups"}
+    check_fields(data, {"lock-version", "created-by", "requires-python", "packages"} | groups, "fields")
+    if data.get("lock-version") != "1.0":
+        reject("expected pylock version 1.0")
+    if not isinstance(data.get("created-by"), str) or not data["created-by"].strip():
+        reject("missing pylock creator")
+    if any(data.get(key, []) != [] for key in groups):
+        reject("pylock extras and groups are unsupported")
+    if "requires-python" in data:
+        _python_range(data["requires-python"], reject)
+    packages = data.get("packages")
+    if not isinstance(packages, list) or not packages:
+        reject("missing pylock packages")
+
+    pins = {}
+    references = set()
+    for package in packages:
+        check_fields(package, {"name", "version", "index", "wheels", "sdist", "dependencies"}, "package fields")
+        name, version = package.get("name"), package.get("version")
+        if (not isinstance(name, str) or not DIST_NAME.fullmatch(name)
+                or not isinstance(version, str) or not VERSION.fullmatch(version)):
+            reject("expected an exact pylock package name and version")
+        name = canonical(name)
+        if name in pins:
+            reject(f"multiple entries for {name}")
+        pins[name] = version
+        if "index" in package and package["index"] not in (_PYPI, _PYPI + "/"):
+            reject("expected the public PyPI registry")
+        wheels = package.get("wheels")
+        if not isinstance(wheels, list) or not wheels:
+            reject(f"{name} has no locked wheels")
+        seen = {}
+        for wheel in wheels:
+            file, digest = artifact(wheel, name, version, wheel=True)
+            if seen.setdefault(file, digest) != digest:
+                reject(f"conflicting wheel hashes for {name}")
+        if "sdist" in package:
+            artifact(package["sdist"], name, version, wheel=False)
+
+        dependencies = package.get("dependencies", [])
+        if not isinstance(dependencies, list):
+            reject("expected an array of dependency references")
+        targets = set()
+        for dependency in dependencies:
+            check_fields(dependency, {"name"}, "dependency reference")
+            target = dependency.get("name")
+            if not isinstance(target, str) or not DIST_NAME.fullmatch(target):
+                reject("invalid dependency reference")
+            if canonical(target) in targets:
+                reject("duplicate dependency reference")
+            targets.add(canonical(target))
+        references.update(targets)
+
+    if references - pins.keys():
+        reject("incomplete pylock dependency references")
+    return Snapshot(pins, "pylock", requires_python=data.get("requires-python"))
 
 
 def _parse_uv(data: dict, filename: str) -> Snapshot:
@@ -199,41 +339,13 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
             names.append(canonical(req_name))
         return names
 
-    def version_tuple(parts):
-        return tuple(int(part or "0") for part in parts)
-
     keys_only(data, {"version", "revision", "requires-python", "package"}, "lock")
     if type(data.get("version")) is not int or data["version"] != 1:
         reject("unsupported uv lock version")
     revision = data.get("revision", 0)
     if type(revision) is not int or not 0 <= revision <= 5:
         reject("unsupported uv lock revision")
-    raw_python = data.get("requires-python")
-    if not isinstance(raw_python, str) or not raw_python.strip():
-        reject("requires-python must be a simple >=major.minor lower bound with an optional <major.minor upper bound")
-    lower = upper = None
-    for part in raw_python.split(","):
-        match = _BOUND.fullmatch(part.strip())
-        if not match:
-            reject(
-                "requires-python must be a simple >=major.minor lower bound with an optional <major.minor upper bound"
-            )
-        bound = version_tuple(match.groups()[1:])
-        if match.group(1) == ">=":
-            if lower is not None:
-                reject("requires-python contains duplicate >= bounds")
-            lower = bound
-        else:
-            if upper is not None:
-                reject("requires-python contains duplicate < bounds")
-            upper = bound
-    if lower is None:
-        reject("requires-python must include a >=major.minor lower bound")
-    if upper is not None and upper <= lower:
-        reject("requires-python range is empty")
-    normalized_range = ">=" + ".".join(map(str, lower))
-    if upper is not None:
-        normalized_range += ",<" + ".".join(map(str, upper))
+    normalized_range, lower, upper = _python_range(data.get("requires-python"), reject)
     packages = data.get("package")
     if not isinstance(packages, list) or not packages:
         reject("missing package entries")
@@ -349,6 +461,8 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
 
 def validate_snapshot(snapshot: Snapshot, *, python_info=None) -> None:
     """Check the interpreter that will create the probe environment."""
+    if snapshot.format == "pylock":
+        raise ValueError("pylock is supported for static inspection only")
     if snapshot.format == "uv":
         version = sys.version_info if python_info is None else python_info
         current = tuple(version[:3])

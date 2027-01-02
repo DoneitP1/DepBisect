@@ -1,6 +1,7 @@
 include CHANGELOG.md TEST_REPORT.md
 recursive-include demo *.py *.txt
 recursive-include tests *.py *.lock *.md
+include tests/fixtures/pylock.*.toml
 recursive-include tests/fixtures/reports *.json
 prune demo/wheelhouse
 global-exclude *.py[cod]
