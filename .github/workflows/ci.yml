@@ -74,16 +74,59 @@ jobs:
           python -m pip install 'build==1.3.0' 'setuptools==84.2.1' 'twine==6.2.0'
           python -m build --no-isolation
           python -m twine check --strict dist/*
-      - name: Install the wheel and check version and entry point
+      - name: Smoke-test the installed wheel
         run: |
+          unset PYTHONPATH PYTHONHOME
           version="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
-          dist="$PWD/dist"
-          python -m venv "$RUNNER_TEMP/wheel"
-          "$RUNNER_TEMP/wheel/bin/python" -m pip install --no-index --no-deps "$dist/depbisect_cli-$version-py3-none-any.whl"
-          cd "$RUNNER_TEMP"
-          test "$(wheel/bin/python -c "from importlib.metadata import version; print(version('depbisect-cli'))")" = "$version"
-          test "$(wheel/bin/depbisect --version)" = "DepBisect $version"
-          test "$(wheel/bin/python -m depbisect --version)" = "DepBisect $version"
+          wheel_env="$RUNNER_TEMP/wheel"
+          python -m venv "$wheel_env"
+          "$wheel_env/bin/python" -m pip install --no-index --no-deps "$PWD/dist/depbisect_cli-$version-py3-none-any.whl"
+          cd "$(mktemp -d "$RUNNER_TEMP/depbisect-smoke.XXXXXX")"
+          test "$("$wheel_env/bin/python" -c "from importlib.metadata import version; print(version('depbisect-cli'))")" = "$version"
+          test "$("$wheel_env/bin/depbisect" --version)" = "DepBisect $version"
+          test "$("$wheel_env/bin/python" -m depbisect --version)" = "DepBisect $version"
+          "$wheel_env/bin/python" - <<'PY'
+          import json
+          from pathlib import Path
+          import subprocess
+          import sys
+          import sysconfig
+
+          import depbisect
+          import depbisect.__main__
+
+          site_packages = Path(sysconfig.get_path("purelib")).resolve()
+          assert site_packages.is_relative_to(Path(sys.prefix).resolve())
+          for module, filename in ((depbisect, "__init__.py"), (depbisect.__main__, "__main__.py")):
+              origin = Path(module.__file__).resolve()
+              expected = site_packages / "depbisect" / filename
+              assert origin == expected, f"{module.__name__} imported from {origin}, expected {expected}"
+
+          cli = Path(sys.executable).with_name("depbisect")
+          Path("good.txt").write_text("smoke-lib==1.0\n", encoding="utf-8")
+          Path("changed.txt").write_text("smoke-lib==2.0\n", encoding="utf-8")
+          Path("invalid.txt").write_text("smoke-lib>=2.0\n", encoding="utf-8")
+
+          def run_json(exit_code, *args):
+              result = subprocess.run([str(cli), *args], capture_output=True, text=True, timeout=10)
+              details = f"{args}: exit {result.returncode}, stdout={result.stdout!r}, stderr={result.stderr!r}"
+              assert result.returncode == exit_code, details
+              assert result.stderr == "", details
+              return json.loads(result.stdout)
+
+          validation = run_json(0, "validate", "good.txt", "--json")
+          assert validation["status"] == "VALID", validation
+          assert validation["snapshot"]["format"] == "flat", validation
+          assert validation["snapshot"]["packages"] == 1, validation
+
+          diff = run_json(1, "diff", "good.txt", "changed.txt", "--json", "--fail-on-changes")
+          assert diff == [{"name": "smoke-lib", "before": "1.0", "after": "2.0"}], diff
+
+          report = run_json(2, "validate", "invalid.txt", "--json-errors")
+          assert set(report) == {"error"}, report
+          error = report["error"]
+          assert error["category"] == "snapshot" and error["exit_code"] == 2, error
+          PY
       - name: Run the tests from the extracted sdist
         run: |
           mkdir "$RUNNER_TEMP/sdist"
