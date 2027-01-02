@@ -190,6 +190,8 @@ def _validate_execution_args(parser, args):
 
 def _prepare_runner(parser, args, extra, snapshot, bad=None):
     options = {"project_subdir": args.project_subdir}
+    if args.verify_installed_pins:
+        options["verify_installed_pins"] = True
     if args.exclude_dir:
         options["exclude_dirs"] = args.exclude_dir
     if args.pass_codes is not None or args.fail_codes is not None:
@@ -636,6 +638,8 @@ def _run(argv):
                            help="trusted local Python executable for fresh probe environments")
             p.add_argument("--wheelhouse", type=Path)
             p.add_argument("--allow-index", action="store_true")
+            p.add_argument("--verify-installed-pins", action="store_true",
+                           help="compare installed package metadata with requested pins (ignores pip, setuptools and wheel)")
             p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
             p.add_argument("--write-candidate", type=Path, metavar="FILE",
                            help="export observed failing pins to a new flat snapshot (FOUND or PARTIAL)")
@@ -686,6 +690,8 @@ def _run(argv):
                    help="trusted local Python executable for fresh probe environments")
     p.add_argument("--wheelhouse", type=Path)
     p.add_argument("--allow-index", action="store_true")
+    p.add_argument("--verify-installed-pins", action="store_true",
+                   help="compare installed package metadata with requested pins (ignores pip, setuptools and wheel)")
     p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
     p.add_argument("--timeout", type=float, default=120)
     _add_exit_options(p)

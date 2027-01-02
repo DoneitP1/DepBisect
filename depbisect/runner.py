@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -14,6 +15,23 @@ from .core import Outcome, apply
 EXCLUDED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".env",
             ".env.local", ".env.production", "node_modules", ".mypy_cache", ".tox",
             ".ssh", ".aws", ".npmrc", ".pypirc", "dist", "build"}
+_BOOTSTRAP_DISTRIBUTIONS = {"pip", "setuptools", "wheel"}
+_INSTALLED_METADATA_SCRIPT = """\
+import importlib.metadata
+import json
+import re
+
+def name_key(value):
+    return re.sub(r"[-_.]+", "-", value).lower()
+
+installed = {}
+for distribution in importlib.metadata.distributions():
+    name = distribution.metadata.get("Name")
+    version = distribution.metadata.get("Version")
+    if name and version and name_key(name) not in {"pip", "setuptools", "wheel"}:
+        installed[name_key(name)] = version
+print(json.dumps(installed, sort_keys=True))
+"""
 
 
 def _excluded_project_dirs(project, directories):
@@ -193,7 +211,8 @@ class ExitCodePolicy:
 
 class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
-                 *, project_subdir=None, python=None, deadline=None, exclude_dirs=(), exit_policy=None):
+                 *, project_subdir=None, python=None, deadline=None, exclude_dirs=(), exit_policy=None,
+                 verify_installed_pins=False):
         self.python = python
         self.good = good
         self.project = project.resolve()
@@ -204,6 +223,7 @@ class Runner:
         self.project_subdir = project_subdir
         self.deadline = deadline
         self.exit_policy = exit_policy if exit_policy is not None else ExitCodePolicy()
+        self.verify_installed_pins = verify_installed_pins
         self.exclude_dirs = _excluded_project_dirs(self.project, exclude_dirs)
         test_cwd = self._test_cwd(self.project)
         if any(test_cwd.is_relative_to(path) for path in self.exclude_dirs):
@@ -258,17 +278,20 @@ class Runner:
                 venv_dir = root / "venv"
                 env = _environment(root, home)
 
-                def run(args, *, cwd=work, deadline_only=False):
+                def run(args, *, cwd=work, deadline_only=False, capture_output=False):
                     nonlocal budget_timeout
                     time_left = remaining()
                     budget_timeout = time_left is not None and (deadline_only or time_left <= self.timeout)
                     timeout = time_left if budget_timeout else self.timeout
                     # Nobody can answer a prompt in an unattended probe, so it gets EOF.
-                    code = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                          timeout=timeout, check=False).returncode
+                    result = subprocess.run(
+                        args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE if capture_output else subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, text=capture_output,
+                        timeout=timeout, check=False,
+                    )
                     remaining()
-                    return code
+                    return result if capture_output else result.returncode
 
                 # Preserve selected Python and its existing per-phase timeout.
                 # For the default Python, only an opt-in deadline replaces
@@ -303,6 +326,37 @@ class Runner:
                 if run([str(python), "-m", "pip", "check"]):
                     return ProbeResult(Outcome.UNKNOWN, "dependency constraints are inconsistent",
                                        phase, "inconsistent_dependencies")
+                if self.verify_installed_pins:
+                    try:
+                        metadata = run([str(python), "-I", "-c", _INSTALLED_METADATA_SCRIPT],
+                                       capture_output=True)
+                        actual = json.loads(metadata.stdout)
+                    except (json.JSONDecodeError, TypeError):
+                        return ProbeResult(Outcome.UNKNOWN, "installed package metadata could not be read",
+                                           phase, "installed_metadata_check_failed")
+                    if metadata.returncode:
+                        return ProbeResult(Outcome.UNKNOWN, "installed package metadata could not be read",
+                                           phase, "installed_metadata_check_failed")
+                    expected = {
+                        re.sub(r"[-_.]+", "-", name).lower(): version
+                        for name, version in pins.items()
+                        if re.sub(r"[-_.]+", "-", name).lower() not in _BOOTSTRAP_DISTRIBUTIONS
+                    }
+                    if actual != expected:
+                        differences = []
+                        for name in sorted(expected.keys() - actual.keys()):
+                            differences.append(f"missing {name}=={expected[name]}")
+                        for name in sorted(actual.keys() - expected.keys()):
+                            differences.append(f"unexpected {name}=={actual[name]}")
+                        for name in sorted(expected.keys() & actual.keys()):
+                            if expected[name] != actual[name]:
+                                differences.append(
+                                    f"{name} expected {expected[name]}, found {actual[name]}"
+                                )
+                        return ProbeResult(Outcome.UNKNOWN,
+                                           "installed package metadata differs from requested pins: "
+                                           + "; ".join(differences),
+                                           phase, "installed_metadata_mismatch")
                 command = [str(python) if self.command[0] in ("python", "python3") else self.command[0],
                            *self.command[1:]]
                 # Windows resolves a relative executable from the caller, ignoring cwd.

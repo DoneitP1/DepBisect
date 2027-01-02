@@ -78,6 +78,14 @@ class SingleProbe(unittest.TestCase):
         self.assertIn("Status: FAIL | probes: 1", output.getvalue())
         self.assertIn("Reason: test exit 1", output.getvalue())
 
+    def test_installed_metadata_verification_is_opt_in(self):
+        with patch("depbisect.__main__.Runner") as runner, \
+                contextlib.redirect_stdout(io.StringIO()):
+            runner.return_value.return_value = (Outcome.PASS, "test exit 0")
+            self.assertEqual(main(self.args("--execute", "--allow-index",
+                                            "--verify-installed-pins")), 0)
+        self.assertTrue(runner.call_args.kwargs["verify_installed_pins"])
+
     def test_explicit_flat_lock_suffix(self):
         self.snapshot = self.root / "candidate.lock"
         self.snapshot.write_bytes(self.data)
