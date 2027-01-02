@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Exclude selected regular files from temporary project copies with repeatable `--exclude-file FILE` (#187).
+
 ## 0.6.0
 
 DepBisect expands reproducible dependency regression searches and adds static snapshot and wheelhouse checks, richer reports, and more flexible test environments. The distribution remains `depbisect-cli` and the command remains `depbisect`.
