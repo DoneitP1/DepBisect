@@ -1,5 +1,6 @@
 """A portable subprocess CLI smoke test, using only a trusted local fixture."""
 import json
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -7,6 +8,9 @@ import sys
 import tempfile
 import unittest
 import venv
+
+from depbisect.core import Outcome
+from depbisect.runner import Runner
 
 
 class PlatformSmoke(unittest.TestCase):
@@ -40,6 +44,39 @@ class PlatformSmoke(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(json.loads(result.stdout)["status"], "PASS")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows executable lookup ignores cwd")
+    def test_direct_runner_relative_pathlike_and_bytes_executables(self):
+        class PathArgument:
+            def __init__(self, value):
+                self.value = value
+
+            def __fspath__(self):
+                return self.value
+
+        with tempfile.TemporaryDirectory(prefix="depbisect direct smoke ") as directory:
+            project = Path(directory) / "sample project"
+            (project / "nested app").mkdir(parents=True)
+            venv.EnvBuilder(with_pip=False).create(project / "test tools")
+            for subdir, executable in (
+                (None, Path("test tools/Scripts/python.exe")),
+                ("nested app", Path("../test tools/Scripts/python.exe")),
+            ):
+                test_cwd = project / subdir if subdir else project
+                (test_cwd / "check.py").write_text(
+                    "from pathlib import Path\n"
+                    "import sys\n"
+                    f"assert Path(sys.executable).samefile({str(executable)!r})\n"
+                    "assert sys.argv[1:] == ['two words', 'a&b', '']\n",
+                    encoding="utf-8",
+                )
+                for arg in (executable, os.fsencode(executable),
+                            PathArgument(str(executable)), PathArgument(os.fsencode(executable))):
+                    with self.subTest(subdir=subdir, executable=arg):
+                        runner = Runner({}, project, None, [arg, "check.py", "two words", b"a&b", ""],
+                                        120, project_subdir=subdir)
+                        result = runner(())
+                        self.assertEqual(result, (Outcome.PASS, "test exit 0"))
 
     def test_probe_with_spaces_and_selected_interpreter(self):
         with tempfile.TemporaryDirectory(prefix="depbisect smoke ") as directory:

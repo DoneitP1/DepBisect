@@ -1,5 +1,8 @@
 """Fresh venv and isolated working directory per candidate (not security sandbox)."""
+from collections.abc import Mapping, Set
 import json
+import math
+from numbers import Real
 import os
 import pathlib
 import shutil
@@ -224,11 +227,42 @@ class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
                  *, project_subdir=None, python=None, deadline=None, exclude_dirs=(), exit_policy=None,
                  temp_root=None):
+        if isinstance(command, (str, bytes, bytearray, Mapping, Set)):
+            raise ValueError("command must be a nonempty argument sequence")
+        try:
+            argv = list(command)
+        except TypeError:
+            raise ValueError("command must be a nonempty argument sequence") from None
+        if not argv:
+            raise ValueError("command must be a nonempty argument sequence")
+        try:
+            args = [os.fspath(arg) for arg in argv]
+        except TypeError:
+            raise ValueError("command arguments must be strings, bytes or paths") from None
+        if not args[0]:
+            raise ValueError("command must have a nonempty executable")
+        if any((b"\0" if isinstance(arg, bytes) else "\0") in arg for arg in args):
+            raise ValueError("command arguments must not contain null bytes")
+        if os.name == "nt":
+            # Windows subprocess arguments must be representable as filesystem text.
+            try:
+                for arg in args:
+                    os.fsdecode(arg)
+            except UnicodeError:
+                raise ValueError("command arguments must be decodable on Windows") from None
+        try:
+            valid_timeout = (not isinstance(timeout, bool) and isinstance(timeout, Real)
+                             and math.isfinite(timeout) and timeout > 0)
+        except OverflowError:
+            valid_timeout = False
+        if not valid_timeout:
+            raise ValueError("timeout must be a finite number > 0")
+
         self.python = python
         self.good = good
         self.project = project.resolve()
         self.wheelhouse = wheelhouse.resolve() if wheelhouse else None
-        self.command = command
+        self.command = argv
         self.timeout = timeout
         self.allow_index = allow_index
         self.project_subdir = project_subdir
@@ -337,12 +371,10 @@ class Runner:
                 command = [str(python) if self.command[0] in ("python", "python3") else self.command[0],
                            *self.command[1:]]
                 # Windows resolves a relative executable from the caller, ignoring cwd.
-                if (
-                    os.name == "nt"
-                    and os.path.dirname(command[0])
-                    and not pathlib.Path(command[0]).anchor
-                ):
-                    command[0] = str(test_cwd / command[0])
+                if os.name == "nt":
+                    executable = os.fsdecode(command[0])
+                    if os.path.dirname(executable) and not pathlib.PureWindowsPath(executable).anchor:
+                        command[0] = str(test_cwd / executable)
                 phase = timer.start("test")
                 try:
                     code = run(command, cwd=test_cwd)
