@@ -796,7 +796,11 @@ python -m depbisect summarize report.json
 
 The summary counts individual attempts, including repeats. It shows the
 failing candidate when available and lists any UNKNOWN or skipped removal
-checks. Review the package names and versions before sharing. The formatter
+checks. When the report includes `disjoint_search`, it also renders each
+additional failing group with its verification status and UNKNOWN or skipped
+removals, plus the residual stop reason. Legacy reports without
+`disjoint_search` are unchanged, and a passing residual does not exclude other
+failures. Review the package names and versions before sharing. The formatter
 omits commands, paths, subprocess output and free-text reasons. It reads
 only the saved report and never runs tests or posts the result.
 
