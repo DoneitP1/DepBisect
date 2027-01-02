@@ -408,6 +408,38 @@ This is a consistency check, not statistical proof that a test is stable.
 The single-snapshot `probe` command also accepts opt-in `--repeats N` (default 1)
 for stability checks without searching or claiming minimality.
 
+### Resume a local search
+
+By default, observations live only in memory. To save work across interruptions,
+choose a new file outside the project and wheelhouse. Supply immutable IDs for
+the project contents and for the oracle (the test and its inputs).
+
+```sh
+python -m depbisect bisect good.txt bad.txt --project ./project --wheelhouse ./wheels --execute \
+  --project-id rev-31 --oracle-id suite-7-wheels-4 --budget 8 --save-checkpoint first.jsonl \
+  --test python test_regression.py
+python -m depbisect bisect good.txt bad.txt --project ./project --wheelhouse ./wheels --execute \
+  --project-id rev-31 --oracle-id suite-7-wheels-4 --budget 16 --resume first.jsonl \
+  --save-checkpoint second.jsonl --test python test_regression.py
+```
+
+The second run can make up to 16 **new** attempts. It reads the first file
+without modifying it. The optional second file starts with all compatible
+observations and grows after each complete, unanimous PASS or FAIL group.
+Mixed, UNKNOWN and interrupted groups must run again in full. A new
+`--time-budget` starts after preflight. JSON lists `reused_candidates`
+separately from the current run's `trials`, progress and probe totals.
+
+DepBisect checks the exact snapshot bytes, scope, runtime, interpreter
+executable, command, paths, execution settings, repetition count, search
+mode and both IDs. **You supply the identity of the project, wheel contents
+and other external inputs.** Change the IDs whenever these change. Skip reuse
+if you cannot pin them, especially with a mutable index.
+
+Use only trusted local checkpoints. Records contain candidate positions,
+outcomes and digests. Checksums detect damage but do not authenticate files.
+An invalid or incomplete record stops the run before any probes.
+
 ### Find failures hidden by a passing update
 
 Suppose upgrading A and B together breaks the test, but upgrading C as

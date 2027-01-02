@@ -1,4 +1,5 @@
 import argparse
+from contextlib import nullcontext
 from dataclasses import asdict
 import hashlib
 import json
@@ -158,6 +159,26 @@ def _pep440_changes(good, bad, changes, detailed):
     return tuple(change for change in changes
                  if before.get(change.name) != after.get(change.name)
                  or (compare_roles and change.before_role != change.after_role))
+
+
+def _validate_checkpoint(parser, args):
+    if args.save_checkpoint is None and args.resume is None:
+        if args.project_id is not None or args.oracle_id is not None:
+            parser.error("--project-id and --oracle-id require --save-checkpoint or --resume")
+        return
+    if not all(value and value.strip() for value in (args.project_id, args.oracle_id)):
+        parser.error("checkpoints require both --project-id and --oracle-id")
+    if args.resume is not None and (args.resume.is_symlink() or not args.resume.is_file()):
+        parser.error("--resume must name a regular checkpoint file", _PATH)
+    if args.save_checkpoint is not None:
+        _check_output(parser, "--save-checkpoint", args.save_checkpoint)
+        for other in (args.write_candidate, args.save_report):
+            if other is not None and other.resolve() == args.save_checkpoint.resolve():
+                parser.error("--save-checkpoint must have its own output file", _PATH)
+    for path in (args.resume, args.save_checkpoint):
+        if path is not None and any(path.resolve().is_relative_to(folder.resolve())
+                                    for folder in (args.project, args.wheelhouse) if folder is not None):
+            parser.error("keep checkpoints outside the project and wheelhouse", _PATH)
 
 
 def _validate_execution_args(parser, args):
@@ -689,6 +710,12 @@ def _run(argv):
             p.add_argument("--wheelhouse", type=Path)
             p.add_argument("--allow-index", action="store_true")
             p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
+            p.add_argument("--save-checkpoint", type=Path, metavar="FILE",
+                           help="save confirmed candidates as the search runs, to a new file")
+            p.add_argument("--resume", type=Path, metavar="FILE",
+                           help="reuse confirmed candidates from a compatible local checkpoint")
+            p.add_argument("--project-id", metavar="REV", help="immutable project revision for checkpoints")
+            p.add_argument("--oracle-id", metavar="REV", help="identity of test code, artifacts and external inputs")
             p.add_argument("--write-candidate", type=Path, metavar="FILE",
                            help="export observed failing pins to a new flat snapshot (FOUND or PARTIAL)")
             p.add_argument("--include", action="append", type=_package_name, metavar="NAME",
@@ -881,15 +908,29 @@ def _run(argv):
             _check_output(parser, "--write-candidate", args.write_candidate)
             if args.save_report is not None and args.save_report.resolve() == args.write_candidate.resolve():
                 parser.error("--save-report and --write-candidate must name different files", _PATH)
+        _validate_checkpoint(parser, args)
         runner, selected = _prepare_runner(parser, args, extra, good_snapshot, bad_snapshot)
-        # The wall-clock search begins after input/interpreter preflight.
-        deadline = SearchDeadline(args.time_budget) if args.time_budget is not None else None
-        deadline_options = {"deadline": deadline} if deadline is not None else {}
-        if deadline is not None:
-            runner.deadline = deadline
-        probe = _with_progress(runner, args.budget, deadline) if args.progress else runner
-        result = isolate(changes, probe, args.budget, repeats=args.repeats,
-                         find_disjoint=args.find_disjoint, scan_masked=args.scan_masked, **deadline_options)
+        inputs = {
+            "good_sha256": good_sha256,
+            "bad_sha256": bad_sha256,
+            "good_snapshot": good_snapshot.metadata(),
+            "bad_snapshot": bad_snapshot.metadata(),
+        }
+        context = nullcontext()
+        if args.resume is not None or args.save_checkpoint is not None:
+            from .checkpoints import search_checkpoint
+            context = search_checkpoint(args, runner, changes, _runtime(args, selected), inputs)
+        with context as checkpoint:
+            # The wall-clock search begins after input, interpreter and checkpoint preflight.
+            deadline = SearchDeadline(args.time_budget) if args.time_budget is not None else None
+            options = {"deadline": deadline} if deadline is not None else {}
+            if checkpoint is not None:
+                options["checkpoint"] = checkpoint
+            if deadline is not None:
+                runner.deadline = deadline
+            probe = _with_progress(runner, args.budget, deadline) if args.progress else runner
+            result = isolate(changes, probe, args.budget, repeats=args.repeats,
+                             find_disjoint=args.find_disjoint, scan_masked=args.scan_masked, **options)
         time_exhausted = deadline is not None and deadline.remaining() <= 0
         report = asdict(result)
         if result.masked_scan is None:
@@ -904,12 +945,12 @@ def _run(argv):
             report["scope"] = scope
         if args.json or args.save_report is not None:
             report["runtime"] = _runtime(args, selected)
-        report["inputs"] = {
-            "good_sha256": good_sha256,
-            "bad_sha256": bad_sha256,
-            "good_snapshot": good_snapshot.metadata(),
-            "bad_snapshot": bad_snapshot.metadata(),
-        }
+        report["inputs"] = inputs
+        if args.resume is not None:
+            report["reused_candidates"] = [
+                {"changes": [asdict(c) for c in key], "outcome": outcome, "attempts": args.repeats}
+                for key, outcome in checkpoint.reused.items()
+            ]
         counts = Counter(trial.outcome.value for trial in result.trials)
         report["summary"] = {
             "candidate_changes": len(changes),
@@ -943,11 +984,11 @@ def _run(argv):
         if args.write_candidate is not None:
             # Only export a candidate that actually failed, never a boundary
             # failure or a candidate inferred from unknown test outcomes.
-            observed_failure = result.status in ("FOUND", "PARTIAL") and any(
-                trial.changes == result.changes and trial.outcome == Outcome.FAIL
-                for trial in result.trials
-            )
-            if observed_failure:
+            observed_failure = (
+                checkpoint is not None and checkpoint.reused.get(result.changes) == Outcome.FAIL
+            ) or any(trial.changes == result.changes and trial.outcome == Outcome.FAIL
+                     for trial in result.trials)
+            if result.status in ("FOUND", "PARTIAL") and observed_failure:
                 pins = apply(good, result.changes)
                 digest = _write_pins(args.write_candidate, pins)
                 report["candidate_export"] = {
@@ -977,6 +1018,8 @@ def _run(argv):
             if deadline is not None:
                 state = "exhausted" if time_exhausted else "not exhausted"
                 print(f"Search time: {report['summary']['search_elapsed_seconds']:.2f}s / {args.time_budget:g}s ({state})")
+            if args.resume is not None:
+                print(f"Reused {len(checkpoint.reused)} confirmed candidates from checkpoint")
             if result.boundary_evidence:
                 print(f"Boundary evidence: {result.boundary_evidence}")
             if result.masked_scan:
