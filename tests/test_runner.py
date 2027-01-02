@@ -1,3 +1,8 @@
+import base64
+import csv
+import hashlib
+import io
+import subprocess as subprocess_module
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,6 +10,7 @@ from subprocess import CompletedProcess, TimeoutExpired
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import patch
+import zipfile
 
 from depbisect.core import Outcome
 from depbisect.runner import Runner
@@ -148,3 +154,56 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(list(result.phase_seconds), ["setup", "dependency_check", "test"])
             self.assertTrue(all(seconds > 0 for seconds in result.phase_seconds.values()))
             self.assertLessEqual(sum(result.phase_seconds.values()), elapsed)
+
+    def test_installed_metadata_mismatch_is_unknown_with_synthetic_wheel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            wheels = root / "wheels"
+            project.mkdir()
+            wheels.mkdir()
+            wheel = wheels / "demo_pkg-2.0-py3-none-any.whl"
+            files = {
+                "demo_pkg/__init__.py": "raise RuntimeError('package code must not be imported')\n",
+                "demo_pkg-2.0.dist-info/METADATA": (
+                    "Metadata-Version: 2.1\nName: demo-pkg\nVersion: 2.0\n\n"
+                ),
+                "demo_pkg-2.0.dist-info/WHEEL": (
+                    "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+                ),
+            }
+            record = io.StringIO(newline="")
+            writer = csv.writer(record, lineterminator="\n")
+            for name, text in files.items():
+                data = text.encode("utf-8")
+                digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+                writer.writerow((name, f"sha256={digest}", len(data)))
+            writer.writerow(("demo_pkg-2.0.dist-info/RECORD", "", ""))
+            files["demo_pkg-2.0.dist-info/RECORD"] = record.getvalue()
+            with zipfile.ZipFile(wheel, "w") as archive:
+                for name, data in files.items():
+                    archive.writestr(name, data)
+
+            runner = Runner({"demo-pkg": "2.0"}, project, wheels, ["python", "unused.py"], 30,
+                            verify_installed_pins=True)
+
+            real_run = subprocess_module.run
+
+            def install_then_change_metadata(args, **kwargs):
+                completed = real_run(args, **kwargs)
+                if args[1:3] == ["-m", "pip"] and args[3] == "install":
+                    environment = Path(args[0]).parent.parent
+                    metadata = next(environment.rglob("demo_pkg-2.0.dist-info/METADATA"))
+                    metadata.write_text(
+                        metadata.read_text(encoding="utf-8").replace("Version: 2.0", "Version: 1.0"),
+                        encoding="utf-8",
+                    )
+                return completed
+
+            with patch("depbisect.runner.subprocess.run", side_effect=install_then_change_metadata):
+                result = runner(())
+        self.assertEqual(result[0], Outcome.UNKNOWN)
+        self.assertEqual(result.reason_code, "installed_metadata_mismatch")
+        self.assertEqual(result[1],
+                         "installed package metadata differs from requested pins: "
+                         "demo-pkg expected 2.0, found 1.0")
