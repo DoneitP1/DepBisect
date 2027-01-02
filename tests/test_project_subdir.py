@@ -46,7 +46,9 @@ class ProjectSubdir(unittest.TestCase):
         args = [mode, str(self.good)]
         if mode == "bisect":
             args.append(str(self.bad))
-        args += ["--project", str(self.project), "--project-subdir", subdir]
+        args += ["--project", str(self.project)]
+        if subdir is not None:
+            args += ["--project-subdir", subdir]
         args += ["--wheelhouse", str(self.wheels), "--execute", "--json"]
         return [*args, "--test", *command]
 
@@ -132,19 +134,23 @@ class ProjectSubdir(unittest.TestCase):
             self.assertEqual(phases, ["install", "check", "test"])
             self.assertEqual(list(scratch.iterdir()), [scratch / "keep.txt"])
 
-    def test_relative_executable_uses_the_copied_package(self):
-        executable = os.path.join(".", "check.exe")
-        run = Mock(return_value=subprocess.CompletedProcess([], 0))
-        with (
-            patch("depbisect.runner.venv.EnvBuilder.create"),
-            patch_run(run),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            main(self.args("probe", "packages/tiny app", [executable]))
-        call = run.call_args
-        if os.name == "nt":
-            executable = str(call.kwargs["cwd"] / executable)
-        self.assertEqual(call.args[0][0], executable)
+    def test_executable_paths_in_the_copied_project(self):
+        arguments = ["two words", "*.txt", "a&b"]
+        for subdir in (None, "packages/tiny app"):
+            for executable in (os.path.join(".", "check.exe"), "tools/check.exe", "check.exe", sys.executable):
+                run = Mock(return_value=subprocess.CompletedProcess([], 0))
+                with (
+                    self.subTest(subdir=subdir, executable=executable),
+                    patch("depbisect.runner.venv.EnvBuilder.create"),
+                    patch_run(run),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    main(self.args("probe", subdir, [executable, *arguments]))
+                    call = run.call_args
+                    expected = executable
+                    if os.name == "nt" and executable not in ("check.exe", sys.executable):
+                        expected = str(call.kwargs["cwd"] / executable)
+                    self.assertEqual(call.args[0], [expected, *arguments])
 
     def test_missing_outside_and_excluded_directories_are_rejected_before_setup(self):
         (self.project / "build").mkdir()

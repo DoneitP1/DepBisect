@@ -6,8 +6,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from depbisect import lockfiles
 from depbisect.__main__ import main
 from depbisect.core import Outcome
+
+LOCK = Path(__file__).resolve().parent / "fixtures" / "good.uv.lock"
 
 
 class JsonErrorTests(unittest.TestCase):
@@ -76,6 +79,83 @@ class JsonErrorTests(unittest.TestCase):
             ("test arguments for diff", "usage", "unexpected test arguments",
              ["diff", self.good, self.bad, "--", "-q"]),
         ]
+
+    def static_cases(self):
+        report = self.write("report.json", "{not json")
+        output = self.write("out.txt", "keep\n")
+        return [
+            ("malformed pin, validate", "snapshot", "malformed.txt:2: expected an exact",
+             ["validate", self.malformed]),
+            ("missing snapshot, validate", "path", "missing", ["validate", self.missing]),
+            ("trailing arguments, validate", "usage", "unexpected test arguments",
+             ["validate", self.good, "--", "-q"]),
+            ("missing argument, validate", "usage", "required", ["validate"]),
+            ("option of another command, validate", "usage", "unrecognized arguments",
+             ["validate", self.good, "--execute"]),
+            ("trailing arguments, capture", "usage", "unexpected arguments after --", ["capture", "--", "-q"]),
+            ("option of another command, capture", "usage", "unrecognized arguments",
+             ["capture", "--execute"]),
+            ("missing snapshot, export-pins", "path", "missing",
+             ["export-pins", self.missing, "-o", str(self.root / "new.txt")]),
+            ("not a uv lock, export-pins", "snapshot", "", ["export-pins", self.good, "-o", str(self.root / "new.txt")]),
+            ("existing output, export-pins", "path", "out.txt", ["export-pins", str(LOCK), "-o", output]),
+            ("missing output, export-pins", "usage", "required", ["export-pins", self.good]),
+            ("trailing arguments, export-pins", "usage", "unexpected test arguments",
+             ["export-pins", self.good, "-o", str(self.root / "new.txt"), "--", "-q"]),
+            ("missing snapshot, explain", "path", "missing", ["explain", self.missing, "pkg"]),
+            ("not a uv lock, explain", "snapshot", "", ["explain", self.good, "pkg"]),
+            ("missing package, explain", "usage", "required", ["explain", self.good]),
+            ("trailing arguments, explain", "usage", "unexpected test arguments",
+             ["explain", self.good, "pkg", "--", "-q"]),
+            ("missing report, summarize", "path", "cannot read bisect report", ["summarize", self.missing]),
+            ("malformed report, summarize", "snapshot", "invalid bisect report", ["summarize", report]),
+            ("missing argument, summarize", "usage", "required", ["summarize"]),
+            ("trailing arguments, summarize", "usage", "unexpected test arguments",
+             ["summarize", report, "--", "-q"]),
+            ("missing snapshot, normalize", "path", "missing", ["normalize", self.missing]),
+            ("malformed pin, normalize", "snapshot", "malformed.txt:2: expected an exact",
+             ["normalize", self.malformed]),
+            ("trailing arguments, normalize", "usage", "unexpected test arguments",
+             ["normalize", self.good, "--", "-q"]),
+        ]
+
+    def test_static_commands_report_invalid_input_as_json(self):
+        for label, category, text, argv in self.static_cases():
+            # Without tomllib (Python 3.10), uv.lock is rejected before paths are checked.
+            if not lockfiles.tomllib and argv[0] in ("export-pins", "explain") and category != "usage":
+                continue
+            with self.subTest(label):
+                code, stdout, stderr, _ = self.run_main(*self.with_flag(argv))
+                self.assertEqual((code, stderr), (2, ""))
+                report = json.loads(stdout)
+                self.assertEqual(list(report), ["error"])
+                self.assertEqual(list(report["error"]), ["category", "message", "exit_code"])
+                self.assertEqual(report["error"]["category"], category)
+                self.assertEqual(report["error"]["exit_code"], 2)
+                self.assertIn(text, report["error"]["message"])
+                # The default diagnostic is unchanged.
+                code, stdout, stderr, _ = self.run_main(*argv)
+                self.assertEqual((code, stdout), (2, ""))
+                self.assertTrue(stderr.endswith(f"error: {report['error']['message']}\n"))
+
+    def test_static_commands_keep_valid_output_with_the_flag(self):
+        for argv in (["validate", self.good], ["validate", self.good, "--json"], ["capture"],
+                     ["normalize", self.good]):
+            with self.subTest(command=argv):
+                plain = self.run_main(*argv)
+                self.assertEqual(plain[0], 0)
+                self.assertEqual(self.run_main(*self.with_flag(argv)), plain)
+        if not lockfiles.tomllib:
+            return  # uv.lock parsing requires Python 3.11+
+        plain_out, flag_out = self.root / "plain.txt", self.root / "flag.txt"
+        plain = self.run_main("export-pins", str(LOCK), "-o", str(plain_out))
+        self.assertEqual(plain[0], 0)
+        flagged = self.run_main(*self.with_flag(["export-pins", str(LOCK), "-o", str(flag_out)]))
+        self.assertEqual((flagged[0], flagged[1].replace(str(flag_out), str(plain_out)), *flagged[2:]), plain)
+        self.assertEqual(flag_out.read_text(encoding="utf-8"), plain_out.read_text(encoding="utf-8"))
+        explained = self.run_main("explain", str(LOCK), "certifi")
+        self.assertEqual(explained[0], 0)
+        self.assertEqual(self.run_main(*self.with_flag(["explain", str(LOCK), "certifi"])), explained)
 
     def with_flag(self, argv):
         # Right after the command, so the flag never follows "--".

@@ -79,8 +79,9 @@ It is not a dependency resolver, vulnerability scanner or security sandbox.
 
 Add `--save-report run.json` to `probe` or `bisect` before `--test` to keep a
 JSON artifact alongside the normal terminal output. The file contains the
-same evidence as `--json`, including failed or inconclusive runs. With
-`--json --report-version 1` it contains the same versioned envelope as stdout.
+same evidence as `--json`, including failed or inconclusive runs. Add
+`--report-version 1` to save the versioned envelope instead of the plain payload,
+with or without `--json`; combined with `--json` the file matches stdout.
 Progress stays on stderr and the run keeps its exit status.
 
 Choose a new file in an existing directory, separate from `--write-candidate`.
@@ -101,7 +102,9 @@ Every version 1 result has the envelope `{"schema_version": 1, "mode": "diff",
 "report": [...]}`. The `mode` is `diff`, `probe`, or `bisect`, and `report`
 contains the corresponding legacy JSON payload (a list for diff, an object
 for probe and bisect). The version is an integer independent of the package
-version. Requesting an unsupported version or omitting `--json` is an input
+version. `--report-version` needs a JSON destination: `--json` for stdout, or
+`--save-report FILE` on `probe` and `bisect` to keep the terminal readable.
+Requesting an unsupported version, or neither destination, is an input
 error. Invalid-input output requested via `--json-errors` retains its separate,
 existing error shape; it is not a result report. Forwarded test arguments after
 `--` are not interpreted as DepBisect options. Exit statuses are unchanged.
@@ -227,6 +230,17 @@ compatibility, artifact integrity, or a successful install. Exit 0 means
 all required names/versions have matching filenames, 1 means missing
 pairs, and 2 means invalid input.
 
+Add `--check-tags` to require at least one wheel per pin whose interpreter,
+ABI and platform tags match the Python running DepBisect. To check a specific
+trusted environment, run its `python -m depbisect check-wheelhouse good.txt
+bad.txt --wheelhouse ./wheels --check-tags`. A compressed tag such as
+`py2.py3-none-any` matches if any of its alternatives is supported.
+
+With this option, exit 1 also covers pins with only incompatible wheels.
+JSON keeps all matching filenames in `wheels`, adds `compatible_wheels` per
+pin and lists `incompatible` pins separately from `missing` pins. Tag checks
+do not inspect wheel contents or verify that installation will succeed.
+
 Add `--report-unused` to list valid wheel filenames that neither snapshot
 requires, such as stale artifacts left in the local wheelhouse:
 
@@ -258,8 +272,9 @@ a failure even if another alternative matches. The `integrity` JSON field
 contains per-snapshot package and artifact statuses (`MATCH`, `MISSING`,
 `MISMATCH`), expected digests, and actual digests for checked files. The exit
 code is 1 for missing required artifacts or mismatched bytes, 2 for input/read
-errors, and 0 when every package passes. Without `--verify-hashes`, the
-filename-only behavior and JSON schema are unchanged. This is a static
+errors, and 0 when every package passes. With both `--check-tags` and
+`--verify-hashes`, either check can cause exit 1. With none of these options,
+the default filename-only behavior and JSON schema are unchanged. This is a static
 comparison to the supplied locks, not proof of wheel compatibility, lock
 authenticity, or successful installation. No wheels are downloaded, extracted,
 installed or executed.
@@ -288,6 +303,27 @@ has no pins.
 A measured zero is included, while a phase no probe reached is absent.
 The phase totals exclude cleanup and other probe overhead, so their sum can
 be less than `summary.total_probe_seconds`.
+
+### Normalize flat pins
+
+Two flat snapshots with the same pins can still differ in order, comments,
+name spelling or line endings. `normalize` writes them in one form:
+
+```bash
+python -m depbisect normalize requirements.txt
+python -m depbisect normalize requirements.txt --output pins.txt
+```
+
+The output has one pin per line, sorted by canonical package name, in UTF-8
+with LF line endings and without comments. Versions stay as they are written
+in the input, so `1.0` does not become `1.0.0`. The same pins always give the
+same bytes, and normalizing the output again changes nothing.
+
+Without `--output` the pins go to stdout. With it they go to a new file in an
+existing directory, and the printed SHA-256 covers its exact bytes. Malformed
+pins, duplicate packages and existing destinations produce exit code 2 and no
+output. The command works offline and runs no probes. For a uv lock, use
+[`export-pins`](#native-uvlock-support-v02) instead.
 
 ### Check one snapshot first
 
@@ -487,7 +523,8 @@ is explicitly provided; the `--execute` opt-in remains required.
 
 ### Errors as JSON
 
-Add `--json-errors` to `diff`, `probe` or `bisect` when a script reads the
+Add `--json-errors` to these subcommands (`diff`, `probe`, `bisect`, `check-wheelhouse`,
+`validate`, `capture`, `export-pins`, `normalize`, `explain` or `summarize`) when a script reads the
 output. Invalid input is then reported as one JSON object on stdout instead of
 the usage text on stderr:
 
@@ -519,14 +556,16 @@ For automation, read `phase` and `reason_code` at the top level of
 `probe --json` or on each `trials[]` entry in `bisect --json`. The phase
 identifies where that attempt ended. For example, an install timeout gives
 `"phase": "install"` and `"reason_code": "timeout"` with outcome `UNKNOWN`.
-The human-readable `reason` and the repeated-candidate summaries are unchanged.
+The human-readable `reason` describes each result. A missing test executable
+returns `UNKNOWN` with `test_command_not_found`; the message never includes
+the executable path or raw exception details.
 
 | Phase | Reason codes |
 | --- | --- |
 | `setup` | Project copy or environment creation errors use the shared codes below. |
 | `install` | `install_failed` |
 | `dependency_check` | `inconsistent_dependencies` |
-| `test` | `test_passed`, `test_failed`, `unexpected_exit` |
+| `test` | `test_passed`, `test_failed`, `unexpected_exit`, `test_command_not_found` |
 
 Any phase can also report `timeout`, `os_error` or `subprocess_error` without
 including the command, its output or exception details. Custom Python probes
@@ -687,6 +726,13 @@ normalized name. Paths never repeat a package, even in cycles. A direct
 dependency can also appear through other parents. The command exits with
 code 0 on success and 2 for an absent dependency or invalid lock.
 
+Use `--json` for a normalized `target`, the root project (`root`), and the same
+ordered `paths` as arrays of package names:
+
+```bash
+python -m depbisect explain tests/fixtures/good.uv.lock idna --json
+```
+
 ### Reproduce a real-package behavior change
 
 The checked-in fixtures are uv 0.13.15 lockfiles generated from public PyPI
@@ -761,6 +807,30 @@ unreadable file or a missing or invalid hash in the report. A mismatch only
 means that the bytes differ: a comment or line ending is enough, so it doesn't
 show that the pins are different.
 
+### Compare two saved reports
+
+Compare the evidence in two saved bisect reports, for example before and after
+a change to the test command:
+
+```bash
+python -m depbisect compare-reports first.json second.json
+```
+
+The command compares the result status, the candidate changes, the attempt
+counts and outcome totals, the recorded snapshot hashes and the runtime
+metadata (`depbisect_version`, `python_version`, `python_implementation`, `os`,
+`architecture`, `index_mode` and any recorded exit-code sets). When the
+recorded snapshot hashes differ, it warns that matching fields do not show
+equivalent behavior instead of claiming the runs agree, and it points out
+reports whose good and bad snapshots are swapped. Plain and
+`--report-version 1` reports are both accepted, including files written by
+`--save-report`. It reads only the two files: it parses no snapshots, runs no
+probes and changes nothing.
+
+Exit 0 means every compared field matches, 1 means at least one field differs,
+and 2 means an unreadable file, a report that is not a bisect report, or extra
+arguments. Add `--json` for the same comparison as a machine-readable object.
+
 ## Safety
 
 Only run **trusted test code and wheels**. This CLI requires `--execute`
@@ -781,7 +851,7 @@ run trust-bound workloads.
 python -m unittest discover -s tests -v
 ```
 
-The full test suite and offline demo run on Linux (Python 3.10 and 3.12).
+The full test suite and offline demo run on Linux (Python 3.10, 3.12, and 3.13).
 A separate Windows/macOS smoke matrix on Python 3.12 runs the path and fresh
 venv CLI checks, followed by the same bundled offline bisect using generated
 pure-Python wheels. To reproduce that narrow check locally:

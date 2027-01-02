@@ -9,6 +9,7 @@ import sys
 from time import monotonic
 from collections import Counter
 from . import __version__
+from .compare import compare_reports
 from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
 from .lockfiles import (
     INPUT_FORMATS,
@@ -369,6 +370,75 @@ def _verify_report(parser, args, extra):
     return 0 if matched else 1
 
 
+def _verdict(field):
+    return "match" if field["match"] else "differs"
+
+
+def _outcome_totals(counts):
+    return ", ".join(f"{outcome}={counts[outcome]}" for outcome in ("PASS", "FAIL", "UNKNOWN"))
+
+
+def _change_text(changes):
+    return ", ".join(
+        f"{change['name']} {change['before'] or '(absent)'} -> {change['after'] or '(absent)'}"
+        for change in changes
+    ) or "(none)"
+
+
+def _compare_text(report):
+    fields = report["fields"]
+    lines = [
+        f"Status: {fields['status']['left']} -> {fields['status']['right']} "
+        f"({_verdict(fields['status'])})",
+        "Candidate changes: "
+        f"{len(fields['candidate_changes']['left'])} -> "
+        f"{len(fields['candidate_changes']['right'])} ({_verdict(fields['candidate_changes'])})",
+    ]
+    if not fields["candidate_changes"]["match"]:
+        for side in ("left", "right"):
+            lines.append(f"  {side}: {_change_text(fields['candidate_changes'][side])}")
+    lines.append(f"Attempts: {fields['attempts']['left']} -> {fields['attempts']['right']} "
+                 f"({_verdict(fields['attempts'])})")
+    lines.append(f"Outcomes: {_outcome_totals(fields['outcomes']['left'])} -> "
+                 f"{_outcome_totals(fields['outcomes']['right'])} ({_verdict(fields['outcomes'])})")
+    inputs = fields["inputs"]
+    if inputs["match"]:
+        lines.append("Inputs: same recorded snapshot hashes")
+    else:
+        lines.append("Inputs: differs")
+        for side in ("good", "bad"):
+            if inputs["left"][side] != inputs["right"][side]:
+                lines.append(f"  {side}_sha256: {inputs['left'][side]} -> {inputs['right'][side]}")
+        if inputs["swapped"]:
+            lines.append("  Both reports record the same snapshots in swapped good/bad order.")
+    runtime = fields["runtime"]
+    if runtime["match"]:
+        lines.append("Runtime: same recorded metadata")
+    else:
+        lines.append("Runtime: differs")
+        for key, values in runtime["differences"].items():
+            lines.append(f"  {key}: {values[0]} -> {values[1]}")
+    if "warning" in report:
+        lines.append(f"Warning: {report['warning']}")
+    if report["status"] == "MATCH":
+        lines.append("The reports record the same status, candidate changes, attempts, inputs and runtime.")
+    else:
+        lines.append("The reports are not equivalent; see the fields marked differs.")
+    return "\n".join(lines)
+
+
+def _compare_reports(parser, args, extra):
+    """Compare two saved bisect reports without parsing snapshots or running probes."""
+    if extra:
+        parser.error("unexpected test arguments")
+    report = compare_reports(args.left, args.right)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(_compare_text(report))
+    return 0 if report["status"] == "MATCH" else 1
+
+
 def _check_wheelhouse(parser, args, extra):
     from .wheelhouse import inventory, verify_hashes
 
@@ -387,10 +457,13 @@ def _check_wheelhouse(parser, args, extra):
     bad, _ = _load_cli_snapshot(parser, args.bad, bad_format)
     validate_pair(good, bad)
     report = inventory(good.pins, bad.pins, args.wheelhouse,
-                       report_unused=args.report_unused)
+                       report_unused=args.report_unused, check_tags=args.check_tags)
     if args.verify_hashes:
         report["integrity"] = verify_hashes(report, good, bad, args.wheelhouse)
-        report["note"] = "Filename inventory with locked SHA-256 byte checks; see integrity for results."
+        if args.check_tags:
+            report["note"] = "Checked filename tags for the running Python and locked SHA-256 digests."
+        else:
+            report["note"] = "Filename inventory with locked SHA-256 byte checks; see integrity for results."
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -398,6 +471,8 @@ def _check_wheelhouse(parser, args, extra):
         print(f"Required: {len(report['required'])}; missing: {len(report['missing'])}")
         for entry in report["missing"]:
             print(f"{entry['name']}=={entry['version']} ({', '.join(entry['snapshots'])})")
+        for entry in report.get("incompatible", []):
+            print(f"Incompatible: {entry['name']}=={entry['version']} ({', '.join(entry['snapshots'])})")
         if report["ignored_wheel_filenames"]:
             print(f"Ignored wheel filenames: {len(report['ignored_wheel_filenames'])}")
         if "unused_wheel_filenames" in report:
@@ -411,7 +486,9 @@ def _check_wheelhouse(parser, args, extra):
                 print(f"{check['snapshot']}: {check['name']}=={check['version']}: {check['status']}")
                 for artifact in check["artifacts"]:
                     print(f"  {artifact['status']}: {artifact['filename']!r}")
-    return 1 if report["missing"] or (args.verify_hashes and not report["integrity"]["verified"]) else 0
+    if report["missing"] or report.get("incompatible"):
+        return 1
+    return 1 if args.verify_hashes and not report["integrity"]["verified"] else 0
 
 
 def _check_output(parser, option, target):
@@ -421,12 +498,40 @@ def _check_output(parser, option, target):
         parser.error(f"{option} parent directory must exist", _PATH)
 
 
+def _pin_bytes(pins):
+    return "".join(f"{name}=={version}\n" for name, version in sorted(pins.items())).encode("utf-8")
+
+
 def _write_pins(target, pins):
-    data = "".join(f"{name}=={version}\n" for name, version in sorted(pins.items())).encode("utf-8")
+    data = _pin_bytes(pins)
     # Create exclusively even if a file appeared after the candidate preflight.
     with target.open("xb") as stream:
         stream.write(data)
     return hashlib.sha256(data).hexdigest()
+
+
+def _normalize(parser, args, extra):
+    """Rewrite one flat snapshot without executing anything."""
+    if extra:
+        parser.error("unexpected test arguments")
+    if args.output is not None:
+        _check_output(parser, "--output", args.output)
+    snapshot, _ = _load_cli_snapshot(parser, args.snapshot, "flat")
+    if args.output is not None:
+        digest = _write_pins(args.output, snapshot.pins)
+        print(f"Exported {len(snapshot.pins)} pins to {args.output}")
+        print(f"Snapshot SHA-256: {digest}")
+        return 0
+    data = _pin_bytes(snapshot.pins)
+    stream = getattr(sys.stdout, "buffer", None)
+    if stream is None:
+        sys.stdout.write(data.decode("utf-8"))
+    else:
+        # Bytes, because Windows text output would turn LF into CRLF.
+        sys.stdout.flush()
+        stream.write(data)
+        stream.flush()
+    return 0
 
 
 def main(argv=None):
@@ -457,7 +562,7 @@ def _report_options(parser, *, save=False):
         parser.add_argument("--save-report", type=Path, metavar="FILE",
                             help="save the JSON run report to a new file without changing stdout")
     parser.add_argument("--report-version", type=int, choices=(REPORT_VERSION,),
-                        help="wrap --json output in the selected report format version")
+                        help="wrap --json output and any --save-report file in the selected report format version")
 
 
 def _emit_report(args, payload):
@@ -487,10 +592,16 @@ def _run(argv):
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("summarize", help="format a saved bisect report as Markdown")
     p.add_argument("report", type=Path, help="JSON file from bisect --json (plain or versioned)")
+    _add_json_errors(p)
     p = sub.add_parser("verify-report", help="compare local snapshots with the hashes in a saved bisect report")
     p.add_argument("report", type=Path, help="JSON file from bisect --json (plain or versioned)")
     p.add_argument("good", type=Path, help="local file to compare with the recorded known-good hash")
     p.add_argument("bad", type=Path, help="local file to compare with the recorded known-bad hash")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("compare-reports",
+                       help="compare status, candidates, attempts, inputs and runtime of two saved bisect reports")
+    p.add_argument("left", type=Path, help="JSON file from bisect --json or --save-report (plain or versioned)")
+    p.add_argument("right", type=Path, help="second report file of the same kind")
     p.add_argument("--json", action="store_true")
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
@@ -548,9 +659,17 @@ def _run(argv):
     p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
     p.add_argument("snapshot", help="uv lock to read, regardless of filename; use - for stdin")
     p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
+    _add_json_errors(p)
+    p = sub.add_parser("normalize", help="write flat pins sorted by canonical name without running probes")
+    p.add_argument("snapshot", help="flat snapshot to read, regardless of filename; use - for stdin")
+    p.add_argument("-o", "--output", type=Path, metavar="FILE",
+                   help="new flat snapshot file (default: write the pins to stdout)")
+    _add_json_errors(p)
     p = sub.add_parser("explain", help="show why a uv lock includes a package")
     p.add_argument("snapshot", help="uv lock to inspect; use - for stdin")
     p.add_argument("package", help="dependency name")
+    p.add_argument("--json", action="store_true", help="show dependency paths as JSON arrays")
+    _add_json_errors(p)
     p = sub.add_parser("probe")
     p.add_argument("snapshot", help="flat pins or uv snapshot to probe once; use - for stdin")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
@@ -576,6 +695,8 @@ def _run(argv):
     p.add_argument("good", help="known-good snapshot; use - for stdin")
     p.add_argument("bad", help="known-bad snapshot; use - for stdin")
     p.add_argument("--wheelhouse", type=Path, required=True)
+    p.add_argument("--check-tags", action="store_true",
+                   help="require a wheel with compatible filename tags for the running Python")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto")
     p.add_argument("--good-format", choices=INPUT_FORMATS)
     p.add_argument("--bad-format", choices=INPUT_FORMATS)
@@ -591,6 +712,7 @@ def _run(argv):
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
+    _add_json_errors(p)
     extra = []
     if "--" in argv:
         split = argv.index("--")
@@ -599,26 +721,33 @@ def _run(argv):
     p = sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
     p.add_argument("--exclude", action="append", default=[], type=_package_name, metavar="NAME",
                    help="omit this package from the captured pins (repeatable)")
+    _add_json_errors(p)
     args = parser.parse_args(argv)
     if args.mode == "diff" and args.edges and (args.detailed or args.pep440):
         parser.error("--edges cannot be combined with --detailed or --pep440")
-    if getattr(args, "report_version", None) is not None and not args.json:
-        parser.error("--report-version requires --json")
+    # Without a JSON destination the version would have nothing to describe.
+    if (getattr(args, "report_version", None) is not None and not args.json
+            and getattr(args, "save_report", None) is None):
+        parser.error("--report-version requires --json or --save-report")
     if args.mode == "capture":
         if extra:
             parser.error("unexpected arguments after --")
         try:
             _capture(args.exclude)
         except (OSError, ValueError) as exc:
-            parser.error(str(exc))
+            parser.error(str(exc), _PATH if isinstance(exc, OSError) else _SNAPSHOT)
         return 0
     try:
         if args.mode == "check-wheelhouse":
             return _check_wheelhouse(parser, args, extra)
         if args.mode == "validate":
             return _validate_one(parser, args, extra)
+        if args.mode == "normalize":
+            return _normalize(parser, args, extra)
         if args.mode == "verify-report":
             return _verify_report(parser, args, extra)
+        if args.mode == "compare-reports":
+            return _compare_reports(parser, args, extra)
         if args.mode == "export-pins":
             if extra:
                 parser.error("unexpected test arguments")
@@ -631,15 +760,25 @@ def _run(argv):
             if extra:
                 parser.error("unexpected test arguments")
             snapshot, _ = _load_cli_snapshot(parser, args.snapshot, "uv")
-            for path in snapshot.dependency_paths(args.package):
-                print(" -> ".join(path))
+            if args.json:
+                print(json.dumps({
+                    "target": canonical(args.package),
+                    "root": snapshot.root_project,
+                    "paths": list(snapshot.dependency_paths(args.package)),
+                }, indent=2))
+            else:
+                for path in snapshot.dependency_paths(args.package):
+                    print(" -> ".join(path))
             return 0
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
         if args.mode == "summarize":
             if extra:
                 parser.error("unexpected test arguments")
-            print(summarize(args.report))
+            try:
+                print(summarize(args.report))
+            except ValueError as exc:
+                parser.error(str(exc), _PATH if isinstance(exc.__cause__, OSError) else _SNAPSHOT)
             return 0
         good_format = bad_format = args.input_format
         if args.mode == "diff":
