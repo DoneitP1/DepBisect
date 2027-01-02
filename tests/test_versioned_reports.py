@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from depbisect.__main__ import main
 from depbisect.core import Outcome
+from depbisect.reports import envelope, unwrap
 from depbisect.runner import ProbeResult
 
 FIXTURES = Path(__file__).parent / "fixtures" / "reports"
@@ -135,6 +136,24 @@ class VersionedReportTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(report["schema_version"], 1)
         self.assertEqual(command, ["python", "test.py", "--report-version", "2"])
+
+    def test_v1_diff_reports_reject_non_list_payloads(self):
+        stats = {
+            "additions": 0,
+            "removals": 0,
+            "version_changes": 1,
+            "role_only_changes": 0,
+            "total": 1,
+        }
+        for payload in ({}, stats, {"changes": []}):
+            with self.subTest(payload=payload):
+                with self.assertRaisesRegex(ValueError, "invalid report payload"):
+                    envelope("diff", payload)
+                with self.assertRaisesRegex(ValueError, "invalid report payload"):
+                    unwrap({"schema_version": 1, "mode": "diff", "report": payload}, mode="diff")
+        self.assertEqual(envelope("diff", []), {
+            "schema_version": 1, "mode": "diff", "report": [],
+        })
 
     def test_summarize_reads_both_formats_and_rejects_invalid_envelope(self):
         _, valid, _, _ = request("bisect-found", versioned=True)

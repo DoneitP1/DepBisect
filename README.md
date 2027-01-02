@@ -697,6 +697,16 @@ for identical snapshots, 1 for differences, or 2 for invalid input. With
 `--detailed`, role-only changes also count as differences. Text and JSON
 output are unchanged, and without the flag a successful diff still exits 0.
 
+Use `diff --stats` when you need counts instead of listing every pin.
+Text keeps the snapshot header and prints additions, removals, version
+changes, supported role-only changes and the total. JSON is an object with
+those same keys. Counts follow `--detailed` and `--pep440`: equivalent PEP
+440 versions are not version changes, and role-only changes appear only
+when both snapshots record roles. Exit codes stay the same as a normal
+diff, including `--fail-on-changes`. `--stats` cannot be combined with
+`--report-version`, because version 1 diff reports keep a list payload.
+Without `--stats`, text and JSON output are unchanged.
+
 The parser accepts uv lock version 1, revisions 0–5, for a **single virtual root
 project** using the public PyPI registry. It requires a complete reachable
 dependency graph, one exact version per package, universal Python wheels

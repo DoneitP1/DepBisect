@@ -21,7 +21,7 @@ from .lockfiles import (
 from .runner import ExitCodePolicy, ProbeResult, Runner, inspect_python
 from .summary import summarize
 from .verify import verify_inputs
-from .reports import REPORT_VERSION, envelope
+from .reports import REPORT_VERSION, diff_stats, envelope, format_diff_stats
 
 # Categories in --json-errors output. They are part of the interface, so don't rename them.
 _USAGE = "usage"
@@ -676,6 +676,8 @@ def _run(argv):
                            help="show dependency roles on each side (unknown for flat pins)")
             p.add_argument("--fail-on-changes", action="store_true",
                            help="exit 1 if differences are found (0 identical, 2 invalid input)")
+            p.add_argument("--stats", action="store_true",
+                           help="print change-count statistics instead of listing each pin")
         if name == "bisect":
             p.add_argument("--project", type=Path, required=True)
             p.add_argument("--project-subdir", metavar="DIR",
@@ -781,10 +783,14 @@ def _run(argv):
     args = parser.parse_args(argv)
     if args.mode == "diff" and args.edges and (args.detailed or args.pep440):
         parser.error("--edges cannot be combined with --detailed or --pep440")
+    if args.mode == "diff" and args.edges and args.stats:
+        parser.error("--stats cannot be combined with --edges")
     # Without a JSON destination the version would have nothing to describe.
     if (getattr(args, "report_version", None) is not None and not args.json
             and getattr(args, "save_report", None) is None):
         parser.error("--report-version requires --json or --save-report")
+    if getattr(args, "stats", False) and getattr(args, "report_version", None) is not None:
+        parser.error("--stats cannot be combined with --report-version")
     if args.mode == "capture":
         if extra:
             parser.error("unexpected arguments after --")
@@ -861,12 +867,16 @@ def _run(argv):
                 parser.error("unexpected test arguments")
             if args.pep440:
                 changes = _pep440_changes(good_snapshot, bad_snapshot, changes, args.detailed)
+            stats = diff_stats(changes, pep440=args.pep440) if args.stats else None
             if args.json:
-                _emit_report(args, [asdict(c) for c in changes])
+                _emit_report(args, stats if args.stats else [asdict(c) for c in changes])
             else:
                 print(f"Snapshots: {good_snapshot.format} ({len(good)} packages) -> {bad_snapshot.format} ({len(bad)} packages)")
-                empty = "No dependency edge changes" if args.edges else "No dependency changes"
-                print("\n".join(map(str, changes)) or empty)
+                if args.stats:
+                    print(format_diff_stats(stats))
+                else:
+                    empty = "No dependency edge changes" if args.edges else "No dependency changes"
+                    print("\n".join(map(str, changes)) or empty)
             return 1 if args.fail_on_changes and changes else 0
         _validate_execution_args(parser, args)
         scope = None

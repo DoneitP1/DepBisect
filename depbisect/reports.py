@@ -2,6 +2,13 @@
 
 REPORT_VERSION = 1
 _REPORT_MODES = {"diff", "probe", "bisect"}
+_DIFF_STAT_KEYS = (
+    "additions",
+    "removals",
+    "version_changes",
+    "role_only_changes",
+    "total",
+)
 
 
 def envelope(mode, payload, *, version=REPORT_VERSION):
@@ -25,3 +32,37 @@ def unwrap(payload, *, mode):
     if not isinstance(result, list if mode == "diff" else dict):
         raise ValueError("invalid report payload")
     return result
+
+
+def _versions_equal(before, after, *, pep440):
+    if not pep440:
+        return before == after
+    from packaging.version import Version
+    return Version(before) == Version(after)
+
+
+def diff_stats(changes, *, pep440=False):
+    """Count additions, removals, version changes and role-only changes."""
+    counts = {key: 0 for key in _DIFF_STAT_KEYS}
+    for change in changes:
+        if change.before is None:
+            counts["additions"] += 1
+        elif change.after is None:
+            counts["removals"] += 1
+        elif not _versions_equal(change.before, change.after, pep440=pep440):
+            counts["version_changes"] += 1
+        else:
+            counts["role_only_changes"] += 1
+        counts["total"] += 1
+    return counts
+
+
+def format_diff_stats(stats):
+    return (
+        "Changes: "
+        f"additions={stats['additions']}, "
+        f"removals={stats['removals']}, "
+        f"version changes={stats['version_changes']}, "
+        f"role-only changes={stats['role_only_changes']}, "
+        f"total={stats['total']}"
+    )
