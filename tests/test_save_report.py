@@ -73,6 +73,45 @@ class SaveReportTests(unittest.TestCase):
         self.assertEqual(target.read_text(encoding="utf-8"), out)
         self.assertEqual(pins.read_bytes(), self.bad.read_bytes())
 
+    def test_saved_report_records_effective_non_secret_execution_settings(self):
+        target = self.root / "run.json"
+
+        def probe(changes):
+            return (Outcome.FAIL, "both") if len(changes) == 2 else (Outcome.PASS, "ok")
+
+        code, out, err = self.invoke(
+            "bisect", "--save-report", str(target), "--budget", "10", "--repeats", "2",
+            "--timeout", "3.5", "--time-budget", "8", "--pass-codes", "0,10",
+            "--fail-codes", "1,20", probe=probe,
+        )
+        self.assertEqual(code, 0, out + err)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(report["execution"], {
+            "budget": 10,
+            "repeats": 2,
+            "timeout_seconds": 3.5,
+            "time_budget_seconds": 8.0,
+            "exit_code_policy": {"pass_codes": [0, 10], "fail_codes": [1, 20]},
+        })
+        self.assertNotIn(str(self.root), json.dumps(report["execution"]))
+
+    def test_saved_report_records_default_execution_settings(self):
+        target = self.root / "defaults.json"
+
+        def probe(changes):
+            return (Outcome.FAIL, "both") if len(changes) == 2 else (Outcome.PASS, "ok")
+
+        code, out, err = self.invoke("bisect", "--save-report", str(target), probe=probe)
+        self.assertEqual(code, 0, out + err)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(report["execution"], {
+            "budget": 64,
+            "repeats": 1,
+            "timeout_seconds": 120,
+            "time_budget_seconds": None,
+            "exit_code_policy": {"pass_codes": [0], "fail_codes": [1]},
+        })
+
     def test_invalid_destinations_do_not_start_probes(self):
         target = self.root / "run.json"
         for mode, path, extra in [
